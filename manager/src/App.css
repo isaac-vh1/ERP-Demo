@@ -93,6 +93,18 @@ body {
   transform: scale(1.05);
 }
 
+/* The log out control is a <button>, not a link, so it needs the browser's
+   button chrome stripped to sit flush with the rest of the nav. It is pushed
+   to the bottom of the sidebar, away from the navigation items. */
+.nav-link-button {
+  margin-top: auto;
+  background: none;
+  border: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
 /* ========== Main Content ========== */
 .main-content {
   margin-left: 20%;

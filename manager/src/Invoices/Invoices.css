@@ -200,3 +200,152 @@ header h1 {
     gap: 0.2rem;
   }
 }
+
+/* ── Details dialog: grouped sections instead of one flat list of inputs ── */
+.invoices-popup .popup-content {
+  max-width: 720px;
+  width: min(720px, 100% - 2rem);
+}
+
+.invoices-popup .popup-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.85rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid #e6e9e5;
+}
+
+.invoices-popup .popup-head .popup-title {
+  margin: 0;
+}
+
+.invoices-popup .popup-subtitle {
+  color: #6c757d;
+  font-size: 0.9rem;
+}
+
+/* The four numbers you actually open the dialog to check. */
+.invoices-popup .popup-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 1rem;
+}
+
+.invoices-popup .popup-summary > div {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #f7faf6;
+  border: 1px solid #dde7da;
+}
+
+.invoices-popup .popup-summary span {
+  display: block;
+  color: #58725c;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.invoices-popup .popup-summary strong {
+  font-size: 1rem;
+}
+
+.invoices-popup .popup-section-title {
+  margin: 1rem 0 0.5rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #607660;
+}
+
+.invoices-popup .popup-items {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.invoices-popup .popup-items th {
+  text-align: left;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #607660;
+  padding: 0 8px 4px;
+}
+
+.invoices-popup .popup-items td {
+  padding: 6px 8px;
+  border-top: 1px solid #eceee9;
+}
+
+.invoices-popup .popup-items tfoot td {
+  border-top: 2px solid #dbe6d8;
+  font-weight: 700;
+}
+
+.invoices-popup .popup-empty {
+  margin: 0;
+  color: #8a938b;
+  font-style: italic;
+  font-size: 0.9rem;
+}
+
+.invoices-popup .popup-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem 0.9rem;
+}
+
+/* Inside the dialog a field is a stacked label + control, not a row. */
+.invoices-popup .popup-grid .popup-field {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.2rem;
+  margin-bottom: 0;
+}
+
+.invoices-popup .popup-label {
+  color: #557159;
+  font-size: 0.78rem;
+}
+
+.invoices-popup .popup-input {
+  width: 100%;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid #ced4da;
+  border-radius: 6px;
+  font: inherit;
+  background: #fff;
+}
+
+.invoices-popup .popup-input:focus {
+  outline: none;
+  border-color: #3e8658;
+  box-shadow: 0 0 0 3px rgba(62, 134, 88, 0.16);
+}
+
+.invoices-popup .popup-grid .react-datepicker__input-container input {
+  width: 100%;
+}
+
+.invoices-popup .popup-meta {
+  margin-top: 1rem;
+  color: #8a938b;
+  font-size: 0.78rem;
+}
+
+@media (max-width: 575px) {
+  .invoices-popup .popup-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .invoices-popup .popup-grid {
+    grid-template-columns: 1fr;
+  }
+}

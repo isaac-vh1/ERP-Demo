@@ -33,7 +33,14 @@ const IDX = {
   STATUS: 11,
   CREATED_AT: 12,
   UPDATED_AT: 13,
+  // Appended by migrations/2026-08-24_invoice_payment_method_and_dor_code.sql.
+  // Positions are only the fallback -- the real index comes from the column
+  // names the API sends, so a schema change cannot silently shift them.
+  PAYMENT_METHOD: 14,
+  DOR_LOCATION_CODE: 15,
 };
+
+const PAYMENT_METHODS = ['Zelle', 'Card', 'Cash', 'Check', 'Other'];
 
 const page = 'invoice';
 
@@ -52,6 +59,8 @@ const dataHeader = [
   ['status', 'text'],
   ['created_at', 'date'],
   ['updated_at', 'date'],
+  ['payment_method', 'text'],
+  ['dor_location_code', 'text'],
 ];
 
 const capitalize = (str) => (str ? str.charAt(0).toUpperCase() + str.slice(1) : '');
@@ -92,8 +101,14 @@ const ALL_YEARS = 'all';
 // keyed by column index. Convert back before storing, or the list ends up
 // holding a mix of arrays and objects and every later read has to cope with
 // both — which is why an edited row behaved differently from a fresh one.
-const toRow = (item) =>
-  Array.isArray(item) ? item : dataHeader.map((_column, index) => item[index]);
+const toRow = (item) => {
+  if (Array.isArray(item)) return item;
+  const highestIndex = Object.keys(item).reduce(
+    (max, key) => (Number.isInteger(Number(key)) ? Math.max(max, Number(key)) : max),
+    dataHeader.length - 1
+  );
+  return Array.from({ length: highestIndex + 1 }, (_value, index) => item[index]);
+};
 
 const byUnpaidThenNewest = (a, b) => {
   // Unpaid invoices stay pinned to the top
@@ -110,6 +125,8 @@ const InvoicesPage = ({ toggleSidebar, collapsed }) => {
   const [invoices, setInvoices] = useState([]);
   const [items, setItems] = useState([]);
   const [clients, setClients] = useState([]);
+  const [columns, setColumns] = useState([]);
+  const [savingMethodId, setSavingMethodId] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [yearFilter, setYearFilter] = useState(CURRENT_YEAR);
   const [selectedItem, setSelectedItem] = useState(null);
@@ -128,10 +145,11 @@ const InvoicesPage = ({ toggleSidebar, collapsed }) => {
         headers: { Authorization: `Bearer ${token}` },
       })
         .then((r) => r.json())
-        .then(([invoiceData, clientData, itemData]) => {
+        .then(([invoiceData, clientData, itemData, columnNames]) => {
           setInvoices(invoiceData);
           setItems(itemData);
           setClients(clientData);
+          setColumns(Array.isArray(columnNames) ? columnNames : []);
         })
         .catch((e) => {
           console.error(e);
@@ -153,6 +171,18 @@ const InvoicesPage = ({ toggleSidebar, collapsed }) => {
     const totalItem = invItems.reduce((s, i) => s + parseFloat(i[3]), 0);
     return { raw: inv, clientName: clientName, items: invItems, totalItem };
   });
+
+  // Locate the migrated columns by name; fall back to their documented
+  // positions when the API did not send names.
+  const columnIndex = (name, fallback) => {
+    const found = columns.indexOf(name);
+    return found >= 0 ? found : fallback;
+  };
+  const paymentMethodIdx = columnIndex('payment_method', IDX.PAYMENT_METHOD);
+  const dorCodeIdx = columnIndex('dor_location_code', IDX.DOR_LOCATION_CODE);
+  // With no column list we assume the migration is applied rather than hiding
+  // a working feature.
+  const hasPaymentMethod = !columns.length || columns.includes('payment_method');
 
   const term = searchTerm.trim().toLowerCase();
   const searched = enriched.filter(({ raw, clientName }) => {
@@ -219,7 +249,10 @@ const InvoicesPage = ({ toggleSidebar, collapsed }) => {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify({ payment_date: updated[IDX.PAYMENT_DATE] }),
+          body: JSON.stringify({
+          payment_date: updated[IDX.PAYMENT_DATE],
+          payment_method: inv[paymentMethodIdx] || '',
+        }),
         });
         if (!res.ok) {
           const payload = await res.json().catch(() => ({}));
@@ -232,6 +265,44 @@ const InvoicesPage = ({ toggleSidebar, collapsed }) => {
       } catch (e) {
         console.error(e);
         setError(`Could not mark the invoice paid. ${e.message || e}`);
+      }
+    });
+  };
+
+  // Recording how a payment came in is its own small write, so changing it
+  // from the list does not drag the whole invoice row through an update.
+  const handlePaymentMethod = (inv, method) => {
+    if (!user) return;
+    const invoiceId = inv[IDX.INVOICE_ID];
+    setError('');
+    setSavingMethodId(invoiceId);
+    user.getIdToken().then(async (token) => {
+      try {
+        const res = await fetch(`/api/manager/invoice/${invoiceId}/payment-method`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ payment_method: method }),
+        });
+        if (!res.ok) {
+          const payload = await res.json().catch(() => ({}));
+          throw new Error(payload.error || `Update failed (${res.status}).`);
+        }
+        setInvoices((cur) =>
+          cur.map((row) => {
+            if (row[IDX.INVOICE_ID] !== invoiceId) return row;
+            const next = toRow(row).slice();
+            next[paymentMethodIdx] = method;
+            return next;
+          })
+        );
+      } catch (e) {
+        console.error(e);
+        setError(`Could not save the payment method. ${e.message || e}`);
+      } finally {
+        setSavingMethodId(null);
       }
     });
   };
@@ -295,8 +366,45 @@ const InvoicesPage = ({ toggleSidebar, collapsed }) => {
 
   const closePopup = () => setSelectedItem(null);
 
+  /* ─────── Details dialog ─────── */
+  const selectedInvoiceId = selectedItem ? selectedItem[IDX.INVOICE_ID] : null;
+  const selectedItems =
+    selectedInvoiceId === null ? [] : items.filter((item) => item[1] === selectedInvoiceId);
+  const selectedClientName = selectedItem
+    ? enriched.find(({ raw }) => raw[IDX.INVOICE_ID] === selectedInvoiceId)?.clientName || ''
+    : '';
+
+  const setField = (index, value) => setSelectedItem((prev) => ({ ...prev, [index]: value }));
+
+  const textField = (label, index) => (
+    <label className="popup-field" key={label}>
+      <span className="popup-label">{label}</span>
+      <input
+        className="popup-input"
+        type="text"
+        value={selectedItem[index] ?? ''}
+        onChange={(e) => setField(index, e.target.value)}
+      />
+    </label>
+  );
+
+  const dateField = (label, index) => (
+    <label className="popup-field" key={label}>
+      <span className="popup-label">{label}</span>
+      <DatePicker
+        selected={selectedItem[index] ? new Date(selectedItem[index]) : null}
+        onChange={(date) => setField(index, date.toUTCString())}
+        dateFormat="yyyy-MM-dd"
+        className="popup-input"
+        withPortal
+      />
+    </label>
+  );
+
   const formatDate = (dateStr) => {
+    if (!dateStr) return '—';
     const newDate = new Date(dateStr);
+    if (Number.isNaN(newDate.getTime())) return String(dateStr);
     return newDate.getMonth() + 1 + '/' + newDate.getDate() + '/' + newDate.getFullYear();
   };
 
@@ -373,6 +481,7 @@ const InvoicesPage = ({ toggleSidebar, collapsed }) => {
             <th>Due</th>
             <th>Total</th>
             <th>Status</th>
+            <th>Paid via</th>
             <th>Actions</th>
           </tr>
         </thead>
@@ -388,6 +497,22 @@ const InvoicesPage = ({ toggleSidebar, collapsed }) => {
                 <Badge bg={raw[IDX.STATUS] === 'paid' ? 'success' : isOverdue(raw) ? 'danger' : 'primary'}>
                   {isOverdue(raw) ? 'Overdue' : capitalize(raw[IDX.STATUS])}
                 </Badge>
+              </td>
+              <td onClick={(event) => event.stopPropagation()}>
+                <Form.Select
+                  size="sm"
+                  aria-label={`Payment method for invoice ${raw[IDX.INVOICE_NUM]}`}
+                  value={raw[paymentMethodIdx] || ''}
+                  disabled={!hasPaymentMethod || savingMethodId === raw[IDX.INVOICE_ID]}
+                  title={hasPaymentMethod ? undefined : 'Run the invoice payment_method migration to enable this.'}
+                  onChange={(event) => handlePaymentMethod(raw, event.target.value)}
+                  style={{ minWidth: 110 }}
+                >
+                  <option value="">—</option>
+                  {PAYMENT_METHODS.map((method) => (
+                    <option key={method} value={method}>{method}</option>
+                  ))}
+                </Form.Select>
               </td>
               <td>
                 {raw[IDX.STATUS] !== 'paid' && (
@@ -413,40 +538,110 @@ const InvoicesPage = ({ toggleSidebar, collapsed }) => {
       {selectedItem && (
         <div className="table-popup invoices-popup" onClick={closePopup}>
           <div className="popup-content" onClick={(e) => e.stopPropagation()}>
-            <h3 className="popup-title">{capitalize(page)} Details</h3>
-            <div className="popup-body">
-            {dataHeader.slice(1).map(([key, type], idx) => (
-              <label key={idx} className="popup-field">
-                {capitalize(key.replace('_', ' '))}:
-                {type === 'date' ? (
-                  <DatePicker
-                    selected={
-                      selectedItem[idx + 1] ? new Date(selectedItem[idx + 1]) : null
-                    }
-                    onChange={(date) =>
-                      setSelectedItem((prev) => ({
-                        ...prev,
-                        [idx + 1]: date.toUTCString(),
-                      }))
-                    }
-                    dateFormat="yyyy-MM-dd"
-                    withPortal
-                  />
-                ) : (
-                  <input
-                    type="text"
-                    value={selectedItem[idx + 1]}
-                    onChange={(e) =>
-                      setSelectedItem((prev) => ({
-                        ...prev,
-                        [idx + 1]: e.target.value,
-                      }))
-                    }
-                  />
-                )}
-              </label>
-            ))}
+            <div className="popup-head">
+              <div>
+                <h3 className="popup-title">Invoice {selectedItem[IDX.INVOICE_NUM] || ''}</h3>
+                <div className="popup-subtitle">{selectedClientName}</div>
+              </div>
+              <Badge bg={selectedItem[IDX.STATUS] === 'paid' ? 'success' : 'primary'}>
+                {capitalize(selectedItem[IDX.STATUS])}
+              </Badge>
             </div>
+
+            <div className="popup-body">
+              <div className="popup-summary">
+                <div>
+                  <span>Total</span>
+                  <strong>${invoiceTotal(selectedItem).toFixed(2)}</strong>
+                </div>
+                <div>
+                  <span>Issued</span>
+                  <strong>{formatDate(selectedItem[IDX.ISSUE_DATE])}</strong>
+                </div>
+                <div>
+                  <span>Due</span>
+                  <strong>{formatDate(selectedItem[IDX.DUE_DATE])}</strong>
+                </div>
+                <div>
+                  <span>Paid</span>
+                  <strong>{selectedItem[IDX.PAYMENT_DATE] ? formatDate(selectedItem[IDX.PAYMENT_DATE]) : '—'}</strong>
+                </div>
+              </div>
+
+              <h4 className="popup-section-title">Line Items</h4>
+              {selectedItems.length ? (
+                <table className="popup-items">
+                  <thead>
+                    <tr>
+                      <th>Description</th>
+                      <th className="text-end">Price</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {selectedItems.map((item) => (
+                      <tr key={item[0]}>
+                        <td>{item[2] || 'No description'}</td>
+                        <td className="text-end">${(parseFloat(item[3]) || 0).toFixed(2)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr>
+                      <td>{selectedItems.length} item{selectedItems.length === 1 ? '' : 's'}</td>
+                      <td className="text-end">
+                        ${selectedItems.reduce((sum, item) => sum + (parseFloat(item[3]) || 0), 0).toFixed(2)}
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              ) : (
+                <p className="popup-empty">No line items recorded for this invoice.</p>
+              )}
+
+              <h4 className="popup-section-title">Invoice</h4>
+              <div className="popup-grid">
+                {textField('Invoice number', IDX.INVOICE_NUM)}
+                {textField('Status', IDX.STATUS)}
+                {dateField('Issue date', IDX.ISSUE_DATE)}
+                {dateField('Due date', IDX.DUE_DATE)}
+                {textField('Location', IDX.LOCATION_CODE)}
+                {textField('DOR location code', dorCodeIdx)}
+              </div>
+
+              <h4 className="popup-section-title">Payment</h4>
+              <div className="popup-grid">
+                <label className="popup-field">
+                  <span className="popup-label">Received via</span>
+                  <select
+                    className="popup-input"
+                    value={selectedItem[paymentMethodIdx] || ''}
+                    onChange={(e) =>
+                      setSelectedItem((prev) => ({ ...prev, [paymentMethodIdx]: e.target.value }))
+                    }
+                  >
+                    <option value="">Not recorded</option>
+                    {PAYMENT_METHODS.map((method) => (
+                      <option key={method} value={method}>{method}</option>
+                    ))}
+                  </select>
+                </label>
+                {dateField('Payment date', IDX.PAYMENT_DATE)}
+              </div>
+
+              <h4 className="popup-section-title">Amounts</h4>
+              <div className="popup-grid">
+                {textField('Subtotal', IDX.SUBTOTAL)}
+                {textField('Sales tax', IDX.SALESTAX)}
+                {textField('Tips', IDX.TIPS)}
+                {textField('Balance due', IDX.BALANCE_DUE)}
+              </div>
+
+              <div className="popup-meta">
+                Created {formatDate(selectedItem[IDX.CREATED_AT])} · Last updated{' '}
+                {formatDate(selectedItem[IDX.UPDATED_AT])}
+              </div>
+            </div>
+
             <div className="popup-buttons">
               <Button variant="secondary" className="me-2" onClick={closePopup}>
                 Cancel

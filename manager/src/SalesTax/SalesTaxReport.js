@@ -200,7 +200,7 @@ export default function SalesTaxReport({ toggleSidebar, collapsed }) {
         <>
           <section className="sales-tax-basis-note">
             <strong>Basis:</strong> {report?.basis === 'cash' ? 'Cash basis' : report?.basis || 'Unknown'}
-            <span>Only invoices marked paid with a `payment_date` inside the selected quarter are included and grouped by the stored DOR location code on each service location.</span>
+            <span>Only invoices marked paid with a `payment_date` inside the selected quarter are included, grouped by the DOR location code recorded on each invoice when it was raised. Invoices from before that was captured appear under Unassigned.</span>
           </section>
 
           <section className="sales-tax-summary-panel">
@@ -250,7 +250,7 @@ export default function SalesTaxReport({ toggleSidebar, collapsed }) {
                   </thead>
                   <tbody>
                     {locations.map((row) => (
-                      <tr key={`${row.locationCode}-${row.locationId || 'na'}`}>
+                      <tr key={row.locationCode}>
                         <td>{row.locationCode}</td>
                         <td>{row.invoiceCount}</td>
                         <td>{formatCurrency(row.taxableSales)}</td>

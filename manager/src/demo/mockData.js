@@ -39,18 +39,18 @@ export const db = {
 
   // [id, clientId, invoiceNum, locationId, issueDate, dueDate, paymentDate, subtotal, salesTax, balanceDue, tips, status, createdAt, updatedAt]
   invoices: [
-    [1,  1, 'INV-001', 1, isoAgo(60),  isoAgo(30),  isoAgo(25), '450.00', '40.50', '0.00',   '0.00',  'paid',    isoAgo(60),  isoAgo(25)],
-    [2,  2, 'INV-002', 2, isoAgo(50),  isoAgo(20),  null,        '320.00', '28.80', '348.80', '0.00',  'pending', isoAgo(50),  isoAgo(50)],
-    [3,  3, 'INV-003', 3, isoAgo(45),  isoAgo(15),  isoAgo(10), '780.00', '70.20', '0.00',   '20.00', 'paid',    isoAgo(45),  isoAgo(10)],
-    [4,  4, 'INV-004', 4, isoAgo(40),  isoAgo(10),  null,        '250.00', '22.50', '272.50', '0.00',  'pending', isoAgo(40),  isoAgo(40)],
-    [5,  5, 'INV-005', 5, isoAgo(35),  isoAgo(5),   isoAgo(2),  '920.00', '82.80', '0.00',   '50.00', 'paid',    isoAgo(35),  isoAgo(2)],
-    [6,  1, 'INV-006', 1, isoAgo(30),  isoFromNow(0), null,      '150.00', '13.50', '163.50', '0.00',  'pending', isoAgo(30),  isoAgo(30)],
-    [7,  2, 'INV-007', 2, isoAgo(20),  isoFromNow(10), null,     '600.00', '54.00', '654.00', '0.00',  'pending', isoAgo(20),  isoAgo(20)],
-    [8,  3, 'INV-008', 3, isoAgo(15),  isoFromNow(15), isoAgo(5),'380.00', '34.20', '0.00',  '0.00',  'paid',    isoAgo(15),  isoAgo(5)],
-    [9,  4, 'INV-009', 4, isoAgo(10),  isoFromNow(20), null,     '210.00', '18.90', '228.90', '0.00',  'pending', isoAgo(10),  isoAgo(10)],
-    [10, 5, 'INV-010', 5, isoAgo(5),   isoFromNow(25), null,     '1100.00','99.00','1199.00', '0.00',  'pending', isoAgo(5),   isoAgo(5)],
-    [11, 1, 'INV-011', 1, isoAgo(3),   isoFromNow(27), null,     '480.00', '43.20', '523.20', '0.00',  'draft',   isoAgo(3),   isoAgo(3)],
-    [12, 2, 'INV-012', 2, isoAgo(1),   isoFromNow(29), null,     '330.00', '29.70', '359.70', '0.00',  'draft',   isoAgo(1),   isoAgo(1)],
+    [1,  1, 'INV-001', 1, isoAgo(60),  isoAgo(30),  isoAgo(25), '450.00', '40.50', '0.00',   '0.00',  'paid',    isoAgo(60),  isoAgo(25), 'Zelle', '1726'],
+    [2,  2, 'INV-002', 2, isoAgo(50),  isoAgo(20),  null,        '320.00', '28.80', '348.80', '0.00',  'pending', isoAgo(50),  isoAgo(50), 'Card', '1726'],
+    [3,  3, 'INV-003', 3, isoAgo(45),  isoAgo(15),  isoAgo(10), '780.00', '70.20', '0.00',   '20.00', 'paid',    isoAgo(45),  isoAgo(10), 'Cash', '3115'],
+    [4,  4, 'INV-004', 4, isoAgo(40),  isoAgo(10),  null,        '250.00', '22.50', '272.50', '0.00',  'pending', isoAgo(40),  isoAgo(40), 'Check', '1726'],
+    [5,  5, 'INV-005', 5, isoAgo(35),  isoAgo(5),   isoAgo(2),  '920.00', '82.80', '0.00',   '50.00', 'paid',    isoAgo(35),  isoAgo(2), '', '3115'],
+    [6,  1, 'INV-006', 1, isoAgo(30),  isoFromNow(0), null,      '150.00', '13.50', '163.50', '0.00',  'pending', isoAgo(30),  isoAgo(30), 'Zelle', '1726'],
+    [7,  2, 'INV-007', 2, isoAgo(20),  isoFromNow(10), null,     '600.00', '54.00', '654.00', '0.00',  'pending', isoAgo(20),  isoAgo(20), 'Card', '2726'],
+    [8,  3, 'INV-008', 3, isoAgo(15),  isoFromNow(15), isoAgo(5),'380.00', '34.20', '0.00',  '0.00',  'paid',    isoAgo(15),  isoAgo(5), '', '1726'],
+    [9,  4, 'INV-009', 4, isoAgo(10),  isoFromNow(20), null,     '210.00', '18.90', '228.90', '0.00',  'pending', isoAgo(10),  isoAgo(10), 'Check', '3115'],
+    [10, 5, 'INV-010', 5, isoAgo(5),   isoFromNow(25), null,     '1100.00','99.00','1199.00', '0.00',  'pending', isoAgo(5),   isoAgo(5), 'Cash', '1726'],
+    [11, 1, 'INV-011', 1, isoAgo(3),   isoFromNow(27), null,     '480.00', '43.20', '523.20', '0.00',  'draft',   isoAgo(3),   isoAgo(3), '', '1726'],
+    [12, 2, 'INV-012', 2, isoAgo(1),   isoFromNow(29), null,     '330.00', '29.70', '359.70', '0.00',  'draft',   isoAgo(1),   isoAgo(1), 'Zelle', '2726'],
   ],
 
   // [id, invoiceId, description, price]

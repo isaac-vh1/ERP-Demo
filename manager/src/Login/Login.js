@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../AuthContext';
-import { auth } from '../firebase';
+// The demo ships a stand-in for Firebase, so the sign-in helpers come from
+// there rather than from the real SDK, which cannot work on a mock auth object.
+import { auth, signInWithEmailAndPassword, signOut } from '../firebase';
 import "./Login.css"
 
 function normalizePath(path) {

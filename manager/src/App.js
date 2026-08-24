@@ -1,21 +1,21 @@
 import 'bootstrap/dist/css/bootstrap.min.css';
 import './App.css';
-import { Routes, Route, Link, Navigate } from "react-router-dom";
+import { Routes, Route, Link, Navigate, useLocation } from "react-router-dom";
 import React, { useState } from 'react';  // useState kept for collapsed
 import Home from "./Home/Home.js";
 import Calendar from "./Calendar/Calendar.js";
-import Table from "./Table/Table.js";
 import Settings from "./Settings/Settings.js";
 import InvoicePage from './InvoicePage/InvoicePage.js';
 import { useMediaQuery } from 'react-responsive';
 import ProtectedRoute from "./ProtectedRoute.js";
 import { AuthProvider } from "./AuthContext.js";
+import Login from './Login/Login.js';
+import { auth, signOut } from './firebase';
 import InvoiceNew from './new-invoice/InvoiceNew.js';
 import Invoices from './Invoices/Invoices.js'
 import ReceiptScanner from './reciepts/reciepts.js';
 import ReceiptDetails from './reciepts/ReceiptDetails.js';
 import ReceiptsTablePage from './reciepts/ReceiptsTablePage.js';
-import { Dropdown } from 'react-bootstrap'
 import ClientDetails from './Clients/ClientDetails.js';
 import ClientSettings from './Clients/ClientSettings.js';
 import SalesTaxReport from './SalesTax/SalesTaxReport.js';
@@ -86,12 +86,22 @@ const navItems = [
 
 function App() {
   const [collapsed, setCollapsed] = useState(true);
-  const tables = ["invoices", "invoice_items", "locations", "quarterly_information", "users", "receipts", "notifications",  "contractors",
-    "contractor_payments",
-    "owner_draws",
-    "calendar"];
+  const location = useLocation();
+  // No sidebar (and so no log out button) while signed out.
+  const isLoginPage = location.pathname === "/login";
   const toggleSidebar = () => {
     setCollapsed(!collapsed);
+  };
+
+  // Signing out clears the auth state, and ProtectedRoute sends the user to
+  // /login from wherever they were.
+  const handleLogout = async () => {
+    toggleSidebarSmall();
+    try {
+      await signOut(auth);
+    } catch (err) {
+      console.error('Sign out failed:', err);
+    }
   };
   const isSmallScreen = useMediaQuery({ query: '(max-width: 768px)' });
   const toggleSidebarSmall = () => {
@@ -102,6 +112,7 @@ function App() {
 
   return (
     <div className="app-container">
+      {isLoginPage ? null : (
       <nav className={`sidebar ${collapsed ? 'collapsed' : ''}`}>
         {navItems.map((item) => (
           <Link
@@ -116,30 +127,16 @@ function App() {
             </span>
           </Link>
         ))}
-        <Dropdown>
-            <Dropdown.Toggle variant="secondary" id="tables-dropdown">
-              <span className="nav-link-content nav-link-content-inline">
-                <NavIcon path="M4 5h16v3H4V5zm0 5h16v4H4v-4zm0 6h16v3H4v-3z" />
-                <span>Tables</span>
-              </span>
-            </Dropdown.Toggle>
-          <Dropdown.Menu>
-            {tables.map((table) => (
-              <Dropdown.Item
-                as={Link}
-                to={`/table/${table}`}
-                key={table}
-                onClick={toggleSidebarSmall}
-              >
-                {table.charAt(0).toUpperCase() + table.slice(1)}
-              </Dropdown.Item>
-            ))}
-          </Dropdown.Menu>
-        </Dropdown>
+        <button type="button" className="nav-link nav-link-button" onClick={handleLogout}>
+          <span className="nav-link-content">
+            <NavIcon path="M15 3h4a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1h-4M10 17l5-5-5-5M13 12H3" />
+            <span>Log out</span>
+          </span>
+        </button>
         <a
           href="../"
           className="nav-link"
-          style={{ marginTop: 'auto', opacity: 0.6 }}
+          style={{ opacity: 0.6 }}
         >
           <span className="nav-link-content">
             <NavIcon path="M15 3h4a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1h-4M10 17l5-5-5-5M13 12H3" />
@@ -147,18 +144,15 @@ function App() {
           </span>
         </a>
       </nav>
+      )}
       <AuthProvider>
-        <main className={`main-content ${collapsed ? 'collapsed' : ''}`}>
+        <main className={isLoginPage ? 'main-content collapsed' : `main-content ${collapsed ? 'collapsed' : ''}`}>
           <Routes>
-            <Route path="/login" element={<Navigate to="/" replace />} />
+            <Route path="/login" element={<Login />} />
             <Route path="/" element={<ProtectedRoute ><Home toggleSidebar={toggleSidebar} collapsed={collapsed} /></ProtectedRoute>} />
             <Route path="/calendar" element={<ProtectedRoute ><Calendar toggleSidebar={toggleSidebar} collapsed={collapsed}/></ProtectedRoute>} />
             <Route path="/clients" element={<ProtectedRoute ><Clients toggleSidebar={toggleSidebar} collapsed={collapsed} /></ProtectedRoute>} />
             <Route path="/job-requests" element={<ProtectedRoute ><JobRequestsBoard toggleSidebar={toggleSidebar} collapsed={collapsed} /></ProtectedRoute>} />
-            <Route path="/table/clients" element={<Navigate to="/clients" replace />} />
-            {tables.map((table) => (
-              <Route key={table} path={`/table/${table}`} element={<ProtectedRoute ><Table page={table} toggleSidebar={toggleSidebar} collapsed={collapsed}/></ProtectedRoute>} />
-            ))}
             <Route path="/settings" element={<ProtectedRoute ><Settings toggleSidebar={toggleSidebar}/></ProtectedRoute>} />
             <Route path="/invoice" element={<ProtectedRoute ><InvoicePage toggleSidebar={toggleSidebar} collapsed={collapsed} /></ProtectedRoute>} />
             <Route path="/invoice-dashboard" element={<ProtectedRoute ><Invoices toggleSidebar={toggleSidebar} collapsed={collapsed} /></ProtectedRoute>} />

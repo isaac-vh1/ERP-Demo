@@ -3,6 +3,14 @@
 
 import { db } from './mockData';
 
+// Mirrors the invoices table after
+// migrations/2026-08-24_invoice_payment_method_and_dor_code.sql.
+const INVOICE_COLUMNS = [
+  'id', 'client_id', 'invoice_number', 'location_code', 'issue_date', 'due_date',
+  'payment_date', 'subtotal', 'salestax', 'balance_due', 'tips', 'status',
+  'created_at', 'updated_at', 'payment_method', 'dor_location_code',
+];
+
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
@@ -44,7 +52,6 @@ function clientsListPayload() {
     city: c[6],
     zipCode: c[7],
     businessAccount: c[8],
-    dorLocationCode: c[9],
     picturePreference: false,
   }));
 }
@@ -70,7 +77,6 @@ function clientOverviewPayload(clientId, year) {
       address: client[5],
       city: client[6],
       zipCode: client[7],
-      dorLocationCode: location ? location[0] : '',
       picturePreference: false,
     },
     summary: {
@@ -226,7 +232,7 @@ async function route(url, options) {
 
   // ── Invoices data ─────────────────────────────────────────────────────────
   if (path === '/api/manager/invoicesData' && method === 'GET') {
-    return jsonResponse([db.invoices, db.clients, db.invoice_items]);
+    return jsonResponse([db.invoices, db.clients, db.invoice_items, INVOICE_COLUMNS]);
   }
 
   // ── Invoice mark paid ─────────────────────────────────────────────────────
@@ -239,9 +245,22 @@ async function route(url, options) {
       inv[6] = body.payment_date || new Date().toUTCString();
       inv[9] = '0.00';
       inv[11] = 'paid';
+      if (body.payment_method) inv[14] = body.payment_method;
       db.invoices[idx] = inv;
     }
     return jsonResponse('true');
+  }
+
+  // ── Invoice payment method ────────────────────────────────────────────────
+  const paymentMethodMatch = matchPath('/api/manager/invoice/:invoiceId/payment-method', path);
+  if (paymentMethodMatch && method === 'POST') {
+    const body = JSON.parse(options.body || '{}');
+    const idx = db.invoices.findIndex((inv) => String(inv[0]) === String(paymentMethodMatch.invoiceId));
+    if (idx === -1) return jsonResponse({ error: 'Invoice not found' }, 404);
+    const inv = [...db.invoices[idx]];
+    inv[14] = body.payment_method || '';
+    db.invoices[idx] = inv;
+    return jsonResponse({ updated: 1 });
   }
 
   // ── Single invoice page ───────────────────────────────────────────────────
@@ -394,10 +413,15 @@ async function route(url, options) {
     const year = parseInt(params.get('year') || new Date().getFullYear(), 10);
     const quarter = parseInt(params.get('quarter') || 1, 10);
     const startMonth = (quarter - 1) * 3;
+    const selectedCode = params.get('locationCode') || '';
+    // Invoices carry their own DOR location code (column 15); grouping follows
+    // it, exactly as the real report does.
+    const invoiceCode = (inv) => String(inv[15] || '').trim() || 'Unassigned';
     const paidInvoices = db.invoices.filter((inv) => {
       if (inv[11] !== 'paid' || !inv[6]) return false;
       const d = new Date(inv[6]);
-      return d.getFullYear() === year && Math.floor(d.getMonth() / 3) === quarter - 1;
+      if (d.getFullYear() !== year || Math.floor(d.getMonth() / 3) !== quarter - 1) return false;
+      return !selectedCode || invoiceCode(inv) === selectedCode;
     });
     const yearPaid = db.invoices.filter((inv) => {
       if (inv[11] !== 'paid' || !inv[6]) return false;
@@ -438,14 +462,32 @@ async function route(url, options) {
         salesTaxCollected: yearPaid.reduce((s, inv) => s + parseFloat(inv[8] || 0), 0).toFixed(2),
         totalPaid: yearPaid.reduce((s, inv) => s + parseFloat(inv[7] || 0) + parseFloat(inv[8] || 0) + parseFloat(inv[10] || 0), 0).toFixed(2),
       },
-      locations: db.locations.map((l) => ({ code: l[0], address: l[1], city: l[2], zip: l[3] })),
+      locations: Object.values(
+        paidInvoices.reduce((acc, inv) => {
+          const code = invoiceCode(inv);
+          const entry = acc[code] || (acc[code] = {
+            locationCode: code,
+            invoiceCount: 0,
+            taxableSales: 0,
+            salesTaxCollected: 0,
+            totalPaid: 0,
+          });
+          const subtotal = parseFloat(inv[7] || 0);
+          const salesTax = parseFloat(inv[8] || 0);
+          entry.invoiceCount += 1;
+          entry.taxableSales += subtotal;
+          entry.salesTaxCollected += salesTax;
+          entry.totalPaid += subtotal + salesTax;
+          return acc;
+        }, {})
+      ).sort((a, b) => a.locationCode.localeCompare(b.locationCode)),
       paidInvoices: paidInvoices.map((inv) => {
         const client = db.clients.find((c) => c[0] === inv[1]);
-        return { id: inv[0], invoiceNumber: inv[2], clientName: client ? `${client[1]} ${client[2]}`.trim() : '', subtotal: inv[7], salesTax: inv[8], total: inv[9], paymentDate: inv[6] };
+        return { id: inv[0], invoiceNumber: inv[2], clientName: client ? `${client[1]} ${client[2]}`.trim() : '', locationCode: invoiceCode(inv), subtotal: inv[7], salesTax: inv[8], total: inv[9], paymentDate: inv[6] };
       }),
       expensesByCategory: Object.entries(qExpenses.reduce((acc, r) => { acc[r.category] = (acc[r.category] || 0) + parseFloat(r.amount || 0); return acc; }, {})).map(([category, total]) => ({ category, total: total.toFixed(2) })),
       yearlyExpensesByCategory: Object.entries(yearExpenses.reduce((acc, r) => { acc[r.category] = (acc[r.category] || 0) + parseFloat(r.amount || 0); return acc; }, {})).map(([category, total]) => ({ category, total: total.toFixed(2) })),
-      availableLocationCodes: [...new Set(db.locations.map((l) => String(l[0])))],
+      availableLocationCodes: [...new Set(db.invoices.map(invoiceCode))].sort(),
     });
   }
 
