@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import HamburgerMenu from '../Components/HamburgerMenu';
+import useScrollRestoration from '../Components/useScrollRestoration';
 import "./Table.css"
 import { Helmet } from "react-helmet";
 import { auth } from '../firebase';
@@ -17,6 +18,8 @@ function Table({ page, toggleSidebar, collapsed }) {
   const [selectedItem, setSelectedItem] = useState(null);
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
+  // Puts the table back where it was when returning to it.
+  const scrollAnchor = useScrollRestoration(!loading);
   const user = auth.currentUser;
   const navigate = useNavigate();
 
@@ -162,9 +165,9 @@ function Table({ page, toggleSidebar, collapsed }) {
   if (loading) return <Spinner className="m-5" />;
 
   return (
-    <div className="table-container">
+    <div className="table-container" ref={scrollAnchor}>
       <Helmet>
-        <title>ERP Demo | {capitalize(page)}</title>
+        <title>{capitalize(page)}</title>
       </Helmet>
          <div className="table-page-header">
            <div className="menu-toggle" onClick={toggleSidebar}>

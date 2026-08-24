@@ -1,100 +1,37 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Card, Col, Form, Image, ProgressBar, Row, Spinner } from 'react-bootstrap';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Badge, Button, Card, Col, Form, Image, Row, Spinner } from 'react-bootstrap';
 import heic2any from 'heic2any';
 import { useNavigate } from 'react-router-dom';
 import { createWorker } from 'tesseract.js';
 
 import HamburgerMenu from '../Components/HamburgerMenu';
 import { useAuth } from '../AuthContext';
+import { CATEGORIES, parseReceiptText } from './receiptParser';
 
-const CATEGORY_KEYWORDS = [
-  { category: 'Fuel', terms: ['shell', 'chevron', '76', 'gas', 'fuel', 'exxon'] },
-  { category: 'Meals', terms: ['restaurant', 'cafe', 'coffee', 'burger', 'grill', 'pizza'] },
-  { category: 'Supplies', terms: ['office', 'staples', 'depot', 'printer', 'paper', 'supply', 'supplies'] },
-  { category: 'Materials and Supplies', terms: ['home depot', 'lowes', 'lumber', 'hardware', 'material'] },
-  { category: 'Equipment and Tools', terms: ['tool', 'tools', 'equipment', 'rental', 'repair'] },
-  { category: 'Insurance', terms: ['insurance', 'premium', 'policy'] },
-  { category: 'Licenses', terms: ['license', 'licenses', 'licence', 'permit', 'registration'] },
-  { category: 'Dump Waste', terms: ['dump', 'waste', 'transfer station', 'landfill', 'disposal'] },
-  { category: 'Other', terms: [] },
-];
+const CATEGORY_OPTIONS = CATEGORIES;
 
-const initialForm = {
+// One at a time: OCR runs in a single browser worker here, and spinning up
+// several is slower on a phone, not faster. Photos still queue instantly so
+// the user can keep shooting while earlier ones are read.
+const SCAN_CONCURRENCY = 1;
+const REQUIRED_FIELDS = ['expense_date', 'category', 'amount', 'description'];
+
+const emptyFields = {
   expense_date: '',
   category: '',
   amount: '',
   description: '',
   vendor_name: '',
+  subtotal: '',
+  tax_amount: '',
+  receipt_number: '',
+  payment_method: '',
 };
 
-const categoryOptions = CATEGORY_KEYWORDS.map(({ category }) => category);
-
-function standardizeDate(input) {
-  if (!input) return '';
-  if (/^\d{4}-\d{2}-\d{2}$/.test(input)) return input;
-  const cleaned = input.replace(/\./g, '/').replace(/-/g, '/');
-  const parts = cleaned.split('/');
-  if (parts.length !== 3) return '';
-  const [month, day, yearValue] = parts;
-  const year = yearValue.length === 2 ? `20${yearValue}` : yearValue;
-  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-}
-
-function guessCategory(text) {
-  const normalized = text.toLowerCase();
-  const match = CATEGORY_KEYWORDS.find(({ terms }) => terms.some((term) => normalized.includes(term)));
-  return match ? match.category : '';
-}
-
-function parseAmounts(text) {
-  const matches = [...text.matchAll(/(?:\$|USD\s*)?(\d{1,4}(?:[.,]\d{2}))/gi)]
-    .map((match) => Number(match[1].replace(',', '.')))
-    .filter((value) => Number.isFinite(value));
-
-  if (!matches.length) {
-    return { amount: '' };
-  }
-
-  const sorted = [...matches].sort((a, b) => b - a);
-  const total = sorted[0];
-
-  return {
-    amount: total.toFixed(2),
-  };
-}
-
-function parseVendor(text) {
-  const lines = text
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean);
-  if (!lines.length) return '';
-
-  const vendorLine = lines.find((line) => /[A-Za-z]{3,}/.test(line)) || lines[0];
-  return vendorLine.replace(/[^A-Za-z0-9&.' -]/g, '').trim().slice(0, 120);
-}
-
-function parseReceiptText(text) {
-  const normalized = text.replace(/\r/g, '');
-  const dateMatch = normalized.match(
-    /(\d{4}-\d{2}-\d{2})|((?:0?[1-9]|1[0-2])[./-](?:0?[1-9]|[12][0-9]|3[01])[./-](?:\d{2}|\d{4}))/
-  );
-  const amounts = parseAmounts(normalized);
-  const description = normalized
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .slice(0, 5)
-    .join(' | ')
-    .slice(0, 255);
-
-  return {
-    expense_date: dateMatch ? standardizeDate(dateMatch[0]) : '',
-    category: guessCategory(normalized),
-    amount: amounts.amount,
-    description,
-    vendor_name: parseVendor(normalized),
-  };
+function todayIso() {
+  const now = new Date();
+  const offset = now.getTimezoneOffset() * 60000;
+  return new Date(now.getTime() - offset).toISOString().slice(0, 10);
 }
 
 function isHeicFile(file) {
@@ -106,7 +43,9 @@ function isHeicFile(file) {
 function blobToImage(blob) {
   return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(blob);
-    const image = new Image();
+    // document.createElement, not `new Image()`: react-bootstrap's Image
+    // component is imported into this module and shadows the DOM constructor.
+    const image = document.createElement('img');
     image.onload = () => {
       URL.revokeObjectURL(objectUrl);
       resolve(image);
@@ -179,34 +118,106 @@ async function normalizeUploadFile(file) {
   }
 }
 
+/** Runs at most `limit` async tasks at once, in the order they were added. */
+function createTaskPool(limit) {
+  let active = 0;
+  const waiting = [];
+
+  const runNext = () => {
+    if (active >= limit || !waiting.length) return;
+    const task = waiting.shift();
+    active += 1;
+    Promise.resolve()
+      .then(task)
+      .catch(() => {})
+      .then(() => {
+        active -= 1;
+        runNext();
+      });
+  };
+
+  return (task) => {
+    waiting.push(task);
+    runNext();
+  };
+}
+
+const isComplete = (item) =>
+  REQUIRED_FIELDS.every((field) => String(item.fields[field] || '').trim() !== '');
+
+const isSavable = (item) => item.status === 'ready' && isComplete(item);
+
+const STATUS_BADGES = {
+  pending: { bg: 'secondary', label: 'Queued' },
+  reading: { bg: 'info', label: 'Reading…' },
+  ready: { bg: 'primary', label: 'Ready' },
+  saving: { bg: 'info', label: 'Saving…' },
+  saved: { bg: 'success', label: 'Saved' },
+  error: { bg: 'danger', label: 'Failed' },
+};
+
+/** A field the scanner is unsure about, so the user knows what to double-check. */
+const needsCheck = (item, field) => item.confidence?.[field] === 'low';
+
 function ReceiptScanner({ toggleSidebar, collapsed }) {
-  const fileRef = useRef(null);
+  const cameraRef = useRef(null);
+  const libraryRef = useRef(null);
   const workerRef = useRef(null);
+  const nextIdRef = useRef(1);
+  const scheduleScanRef = useRef(null);
+  if (!scheduleScanRef.current) {
+    scheduleScanRef.current = createTaskPool(SCAN_CONCURRENCY);
+  }
+
   const { user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
 
+  const [queue, setQueue] = useState([]);
   const [recentReceipts, setRecentReceipts] = useState([]);
-  const [preview, setPreview] = useState(null);
-  const [selectedFile, setSelectedFile] = useState(null);
-  const [ocrText, setOcrText] = useState('');
-  const [processing, setProcessing] = useState(false);
-  const [saving, setSaving] = useState(false);
   const [loadingReceipts, setLoadingReceipts] = useState(false);
   const [deletingReceiptId, setDeletingReceiptId] = useState(null);
-  const [progress, setProgress] = useState(0);
+  const [savingAll, setSavingAll] = useState(false);
+  const [bulkCategory, setBulkCategory] = useState('');
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [form, setForm] = useState(initialForm);
 
-  useEffect(() => () => {
-    if (workerRef.current) {
-      workerRef.current.terminate().catch(() => {});
-      workerRef.current = null;
-    }
+  const queueRef = useRef(queue);
+  queueRef.current = queue;
+
+  useEffect(
+    () => () => {
+      if (workerRef.current) {
+        workerRef.current.terminate().catch(() => {});
+        workerRef.current = null;
+      }
+    },
+    []
+  );
+
+  const previewUrlsRef = useRef(new Set());
+  useEffect(
+    () => () => {
+      previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      previewUrlsRef.current.clear();
+    },
+    []
+  );
+
+  const updateItem = useCallback((id, patch) => {
+    setQueue((current) =>
+      current.map((item) => (item.id === id ? { ...item, ...patch } : item))
+    );
   }, []);
 
+  const updateFields = useCallback((id, patch) => {
+    setQueue((current) =>
+      current.map((item) => (item.id === id ? { ...item, fields: { ...item.fields, ...patch } } : item))
+    );
+  }, []);
+
+  /* ─────── Recent receipts ─────── */
   useEffect(() => {
-    if (authLoading || !user) return;
+    if (authLoading || !user) return undefined;
 
     let cancelled = false;
 
@@ -215,9 +226,7 @@ function ReceiptScanner({ toggleSidebar, collapsed }) {
         setLoadingReceipts(true);
         const token = await user.getIdToken();
         const response = await fetch('/api/manager/receipts', {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
+          headers: { Authorization: `Bearer ${token}` },
         });
         const payload = await response.json().catch(() => []);
         if (!response.ok) {
@@ -256,343 +265,593 @@ function ReceiptScanner({ toggleSidebar, collapsed }) {
     };
   }, [authLoading, user]);
 
-  useEffect(() => {
-    return () => {
-      if (preview) {
-        URL.revokeObjectURL(preview);
-      }
-    };
-  }, [preview]);
+  /* ─────── Scanning ─────── */
+  const scanItem = useCallback(
+    async (id, file) => {
+      updateItem(id, { status: 'reading', error: '' });
+      try {
+        // The demo has no backend to OCR on, so receipts are read in the
+        // browser and parsed with the same rules the server uses.
+        if (!workerRef.current) {
+          workerRef.current = await createWorker('eng');
+        }
+        const { data } = await workerRef.current.recognize(file);
+        const text = data?.text || '';
+        const payload = { ...parseReceiptText(text), ocr_raw: text };
 
-  const canSubmit = !processing && !saving && !authLoading;
-
-  const handleChange = (e) => {
-    const { name, value } = e.target;
-    setForm((prev) => ({ ...prev, [name]: value }));
-  };
-
-  const handleFile = async (e) => {
-    const rawFile = e.target.files?.[0];
-    if (!rawFile) return;
-
-    if (preview) {
-      URL.revokeObjectURL(preview);
-    }
-
-    setOcrText('');
-    setError('');
-    setSuccess('');
-    setProgress(0);
-    setProcessing(true);
-    setSelectedFile(null);
-
-    try {
-      const file = await normalizeUploadFile(rawFile);
-      const nextPreview = URL.createObjectURL(file);
-      setPreview(nextPreview);
-      setSelectedFile(file);
-
-      if (!workerRef.current) {
-        workerRef.current = await createWorker('eng', 1, {
-          logger: (message) => {
-            if (typeof message.progress === 'number') {
-              setProgress(Math.round(message.progress * 100));
-            }
-          },
+        setQueue((current) =>
+          current.map((item) => {
+            if (item.id !== id) return item;
+            const scanned = Object.fromEntries(
+              Object.keys(emptyFields).map((key) => [key, payload[key] || item.fields[key] || ''])
+            );
+            return {
+              ...item,
+              status: 'ready',
+              fields: scanned,
+              confidence: payload.confidence || {},
+              ocrText: payload.ocr_raw || '',
+            };
+          })
+        );
+      } catch (err) {
+        console.error('OCR error:', err);
+        // A failed scan is not a dead end: the row stays editable so the
+        // receipt can still be typed in and saved with the rest of the batch.
+        updateItem(id, {
+          status: 'ready',
+          error: `Could not read this receipt automatically (${err.message || err}). Enter the values below.`,
         });
       }
+    },
+    [updateItem]
+  );
 
-      const { data } = await workerRef.current.recognize(file);
-      setOcrText(data.text || '');
-      const parsed = parseReceiptText(data.text || '');
-      setForm((prev) => ({
-        ...prev,
-        ...Object.fromEntries(
-          Object.entries(parsed).map(([key, value]) => [key, value || prev[key]])
-        ),
-      }));
-      setProgress(100);
-    } catch (err) {
-      console.error('OCR error:', err);
-      setError(
-        isHeicFile(rawFile)
-          ? 'This HEIC image could not be converted or read for OCR. You can still enter the receipt manually below.'
-          : 'Could not read the receipt automatically. You can still enter the values manually below.'
-      );
-    } finally {
-      setProcessing(false);
-    }
-  };
+  const handleFiles = useCallback(
+    (event) => {
+      const input = event.target;
+      const chosen = Array.from(input.files || []);
+      input.value = '';
+      if (!chosen.length) return;
 
-  const resetAll = ({ clearMessages = true } = {}) => {
-    setForm(initialForm);
-    setOcrText('');
-    if (clearMessages) {
       setError('');
       setSuccess('');
-    }
-    setProgress(0);
-    setProcessing(false);
-    setSaving(false);
-    if (preview) {
-      URL.revokeObjectURL(preview);
-      setPreview(null);
-    }
-    setSelectedFile(null);
-    if (fileRef.current) {
-      fileRef.current.value = '';
-    }
-  };
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    if (authLoading || !user) {
-      setError('You must be signed in to save an expense.');
-      return;
-    }
-    if (!form.expense_date || !form.category || !form.amount || !form.description.trim()) {
-      setError('Expense date, category, amount, and description are required.');
-      return;
-    }
+      // Rows appear immediately and the slow work (HEIC conversion, then the
+      // scan itself) happens in the pool, so picking ten photos does not lock
+      // up the page before the first one shows.
+      chosen.forEach((rawFile) => {
+        const id = nextIdRef.current;
+        nextIdRef.current += 1;
 
-    try {
-      setSaving(true);
-      setError('');
-      setSuccess('');
-      const token = await user.getIdToken();
+        setQueue((current) => [
+          ...current,
+          {
+            id,
+            file: null,
+            previewUrl: '',
+            name: rawFile.name || `receipt-${id}`,
+            status: 'pending',
+            error: '',
+            fields: { ...emptyFields },
+            confidence: {},
+            ocrText: '',
+            savedId: null,
+            expanded: false,
+          },
+        ]);
 
-      const selectedItem = {
-        ...form,
-        amount: String(form.amount),
-      };
+        scheduleScanRef.current(async () => {
+          let file;
+          try {
+            file = await normalizeUploadFile(rawFile);
+          } catch (err) {
+            console.error('Image conversion failed:', err);
+            updateItem(id, {
+              status: 'error',
+              error: `Could not read this image (${err.message || err}). Try a JPEG or PNG.`,
+            });
+            return;
+          }
 
-      const requestOptions = selectedFile
-        ? (() => {
-            const body = new FormData();
-            body.append('selectedItem', JSON.stringify(selectedItem));
-            body.append('receiptImage', selectedFile, selectedFile.name || 'receipt');
-            return {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${token}`,
-              },
-              body,
-            };
-          })()
-        : {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({ selectedItem }),
-          };
-
-      const response = await fetch('/api/manager/update/receipts', requestOptions);
-
-      if (!response.ok) {
-        const payload = await response.json().catch(() => ({}));
-        throw new Error(payload.error || 'Failed to save expense.');
-      }
-
-      const payload = await response.json().catch(() => ({}));
-      const createdId = payload?.return;
-      setRecentReceipts((current) => [
-        {
-          id: createdId || `new-${Date.now()}`,
-          expense_date: form.expense_date,
-          category: form.category,
-          amount: form.amount,
-          description: form.description,
-        },
-        ...current,
-      ].slice(0, 8));
-      setSuccess('Expense saved.');
-      resetAll({ clearMessages: false });
-    } catch (err) {
-      console.error('Expense save failed:', err);
-      setError(String(err.message || err));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleDeleteReceipt = async (receiptId) => {
-    if (!user || deletingReceiptId === receiptId) return;
-    if (!window.confirm('Delete this receipt record?')) {
-      return;
-    }
-
-    try {
-      setDeletingReceiptId(receiptId);
-      setError('');
-      setSuccess('');
-      const token = await user.getIdToken();
-      const response = await fetch('/api/manager/delete', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(['receipts', receiptId]),
+          const previewUrl = URL.createObjectURL(file);
+          previewUrlsRef.current.add(previewUrl);
+          updateItem(id, { file, previewUrl });
+          await scanItem(id, file);
+        });
       });
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(payload.error || 'Failed to delete receipt.');
+    },
+    [scanItem, updateItem]
+  );
+
+  const removeItem = useCallback((id) => {
+    setQueue((current) => {
+      const target = current.find((item) => item.id === id);
+      if (target?.previewUrl) {
+        URL.revokeObjectURL(target.previewUrl);
+        previewUrlsRef.current.delete(target.previewUrl);
       }
-      setRecentReceipts((current) => current.filter((receipt) => receipt.id !== receiptId));
-      setSuccess('Receipt deleted.');
-    } catch (err) {
-      console.error('Receipt delete failed:', err);
-      setError(String(err.message || err));
-    } finally {
-      setDeletingReceiptId(null);
+      return current.filter((item) => item.id !== id);
+    });
+  }, []);
+
+  const retryItem = useCallback(
+    (id) => {
+      const target = queueRef.current.find((item) => item.id === id);
+      if (!target?.file) return;
+      updateItem(id, { status: 'pending', error: '' });
+      scheduleScanRef.current(() => scanItem(id, target.file));
+    },
+    [scanItem, updateItem]
+  );
+
+  /* ─────── Saving ─────── */
+  const saveItem = useCallback(
+    async (id) => {
+      const target = queueRef.current.find((item) => item.id === id);
+      if (!target || !isComplete(target)) return false;
+
+      updateItem(id, { status: 'saving', error: '' });
+      try {
+        const token = await user.getIdToken();
+        const selectedItem = {
+          ...target.fields,
+          amount: String(target.fields.amount),
+          ocr_text: target.ocrText || '',
+        };
+
+        const body = new FormData();
+        body.append('selectedItem', JSON.stringify(selectedItem));
+        body.append('receiptImage', target.file, target.file.name || 'receipt');
+
+        const response = await fetch('/api/manager/update/receipts', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body,
+        });
+
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          throw new Error(payload.error || 'Failed to save expense.');
+        }
+
+        const createdId = payload?.return || `new-${Date.now()}-${id}`;
+        updateItem(id, { status: 'saved', savedId: createdId, expanded: false });
+        setRecentReceipts((current) =>
+          [
+            {
+              id: createdId,
+              expense_date: target.fields.expense_date,
+              category: target.fields.category,
+              amount: target.fields.amount,
+              description: target.fields.description,
+            },
+            ...current,
+          ].slice(0, 8)
+        );
+        return true;
+      } catch (err) {
+        console.error('Expense save failed:', err);
+        updateItem(id, { status: 'ready', error: String(err.message || err) });
+        return false;
+      }
+    },
+    [updateItem, user]
+  );
+
+  const handleSaveAll = useCallback(async () => {
+    const savable = queueRef.current.filter(isSavable);
+    if (!savable.length) return;
+
+    setSavingAll(true);
+    setError('');
+    setSuccess('');
+
+    let saved = 0;
+    // Saved one at a time so a mid-batch failure leaves the rest of the queue
+    // intact and clearly marked instead of silently dropping receipts.
+    for (const item of savable) {
+      // eslint-disable-next-line no-await-in-loop
+      if (await saveItem(item.id)) saved += 1;
     }
+
+    setSavingAll(false);
+    if (saved) {
+      setSuccess(`Saved ${saved} receipt${saved === 1 ? '' : 's'}.`);
+    }
+    if (saved < savable.length) {
+      setError(`${savable.length - saved} receipt(s) could not be saved. See the rows marked below.`);
+    }
+  }, [saveItem]);
+
+  const clearSaved = useCallback(() => {
+    setQueue((current) => {
+      current
+        .filter((item) => item.status === 'saved')
+        .forEach((item) => {
+          if (item.previewUrl) {
+            URL.revokeObjectURL(item.previewUrl);
+            previewUrlsRef.current.delete(item.previewUrl);
+          }
+        });
+      return current.filter((item) => item.status !== 'saved');
+    });
+    setSuccess('');
+  }, []);
+
+  const applyBulkCategory = useCallback(() => {
+    if (!bulkCategory) return;
+    setQueue((current) =>
+      current.map((item) =>
+        item.status === 'saved' || item.status === 'saving'
+          ? item
+          : { ...item, fields: { ...item.fields, category: bulkCategory } }
+      )
+    );
+  }, [bulkCategory]);
+
+  const handleDeleteReceipt = useCallback(
+    async (receiptId) => {
+      if (!user || deletingReceiptId === receiptId) return;
+      if (!window.confirm('Delete this receipt record?')) return;
+
+      try {
+        setDeletingReceiptId(receiptId);
+        setError('');
+        const token = await user.getIdToken();
+        const response = await fetch('/api/manager/delete', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(['receipts', receiptId]),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          throw new Error(payload.error || 'Failed to delete receipt.');
+        }
+        setRecentReceipts((current) => current.filter((receipt) => receipt.id !== receiptId));
+        setSuccess('Receipt deleted.');
+      } catch (err) {
+        console.error('Receipt delete failed:', err);
+        setError(String(err.message || err));
+      } finally {
+        setDeletingReceiptId(null);
+      }
+    },
+    [deletingReceiptId, user]
+  );
+
+  const counts = useMemo(() => {
+    const scanning = queue.filter((item) => item.status === 'pending' || item.status === 'reading').length;
+    const savedCount = queue.filter((item) => item.status === 'saved').length;
+    const readyCount = queue.filter(isSavable).length;
+    const incomplete = queue.filter((item) => item.status === 'ready' && !isComplete(item)).length;
+    const batchTotal = queue
+      .filter((item) => item.status !== 'saved')
+      .reduce((sum, item) => sum + (parseFloat(item.fields.amount) || 0), 0);
+    return { scanning, savedCount, readyCount, incomplete, batchTotal };
+  }, [queue]);
+
+  const busy = authLoading || savingAll;
+
+  const renderItem = (item) => {
+    const badge = STATUS_BADGES[item.status] || STATUS_BADGES.pending;
+    const scanning = item.status === 'pending' || item.status === 'reading';
+    const locked = item.status === 'saved' || item.status === 'saving';
+    const missing = item.status === 'ready' && !isComplete(item);
+
+    return (
+      <Card key={item.id} className={`mb-3 ${item.status === 'saved' ? 'border-success' : ''}`}>
+        <Card.Body className="p-3">
+          <Row className="g-3 align-items-start">
+            <Col xs={3} sm={2}>
+              {item.previewUrl ? (
+                <Image src={item.previewUrl} thumbnail className="w-100" alt={item.name} />
+              ) : (
+                <div className="border rounded d-flex align-items-center justify-content-center text-muted small" style={{ aspectRatio: '3 / 4' }}>
+                  …
+                </div>
+              )}
+            </Col>
+
+            <Col xs={9} sm={10}>
+              <div className="d-flex flex-wrap align-items-center gap-2 mb-2">
+                <Badge bg={badge.bg}>{badge.label}</Badge>
+                {scanning ? <Spinner animation="border" size="sm" /> : null}
+                {missing ? <Badge bg="warning" text="dark">Needs info</Badge> : null}
+                <span className="text-muted small text-truncate" style={{ maxWidth: 220 }}>{item.name}</span>
+                <div className="ms-auto d-flex gap-2">
+                  {item.status === 'error' && item.file ? (
+                    <Button size="sm" variant="outline-secondary" onClick={() => retryItem(item.id)}>
+                      Retry
+                    </Button>
+                  ) : null}
+                  {item.status === 'ready' ? (
+                    <>
+                      <Button size="sm" variant="outline-secondary" onClick={() => retryItem(item.id)}>
+                        Rescan
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        disabled={!isComplete(item) || busy}
+                        onClick={() => saveItem(item.id)}
+                      >
+                        Save
+                      </Button>
+                    </>
+                  ) : null}
+                  {item.savedId ? (
+                    <Button size="sm" variant="outline-secondary" onClick={() => navigate(`/receipts/${item.savedId}`)}>
+                      View
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    variant="outline-danger"
+                    disabled={item.status === 'saving'}
+                    onClick={() => removeItem(item.id)}
+                  >
+                    Remove
+                  </Button>
+                </div>
+              </div>
+
+              {item.error ? <Alert variant="warning" className="py-2 px-3 small mb-2">{item.error}</Alert> : null}
+
+              <Row className="g-2">
+                <Col xs={6} md={3}>
+                  <Form.Label className="small mb-1">
+                    Date {needsCheck(item, 'expense_date') ? <Badge bg="warning" text="dark">check</Badge> : null}
+                  </Form.Label>
+                  <div className="d-flex gap-1">
+                    <Form.Control
+                      size="sm"
+                      type="date"
+                      value={item.fields.expense_date}
+                      disabled={locked}
+                      isInvalid={item.status === 'ready' && !item.fields.expense_date}
+                      className={needsCheck(item, 'expense_date') ? 'border-warning' : ''}
+                      onChange={(e) => updateFields(item.id, { expense_date: e.target.value })}
+                    />
+                    {!item.fields.expense_date && !locked ? (
+                      <Button
+                        size="sm"
+                        variant="outline-secondary"
+                        title="Use today's date"
+                        onClick={() => updateFields(item.id, { expense_date: todayIso() })}
+                      >
+                        Today
+                      </Button>
+                    ) : null}
+                  </div>
+                </Col>
+
+                <Col xs={6} md={3}>
+                  <Form.Label className="small mb-1">
+                    Amount {needsCheck(item, 'amount') ? <Badge bg="warning" text="dark">check</Badge> : null}
+                  </Form.Label>
+                  <Form.Control
+                    size="sm"
+                    type="number"
+                    step="0.01"
+                    value={item.fields.amount}
+                    disabled={locked}
+                    isInvalid={item.status === 'ready' && !item.fields.amount}
+                    className={needsCheck(item, 'amount') ? 'border-warning' : ''}
+                    onChange={(e) => updateFields(item.id, { amount: e.target.value })}
+                  />
+                </Col>
+
+                <Col xs={12} md={3}>
+                  <Form.Label className="small mb-1">
+                    Category {needsCheck(item, 'category') ? <Badge bg="warning" text="dark">check</Badge> : null}
+                  </Form.Label>
+                  <Form.Select
+                    size="sm"
+                    value={item.fields.category}
+                    disabled={locked}
+                    isInvalid={item.status === 'ready' && !item.fields.category}
+                    className={needsCheck(item, 'category') ? 'border-warning' : ''}
+                    onChange={(e) => updateFields(item.id, { category: e.target.value })}
+                  >
+                    <option value="">Select category</option>
+                    {CATEGORY_OPTIONS.map((category) => (
+                      <option key={category} value={category}>{category}</option>
+                    ))}
+                  </Form.Select>
+                </Col>
+
+                <Col xs={12} md={3}>
+                  <Form.Label className="small mb-1">
+                    Vendor {needsCheck(item, 'vendor_name') ? <Badge bg="warning" text="dark">check</Badge> : null}
+                  </Form.Label>
+                  <Form.Control
+                    size="sm"
+                    value={item.fields.vendor_name}
+                    disabled={locked}
+                    className={needsCheck(item, 'vendor_name') ? 'border-warning' : ''}
+                    onChange={(e) => updateFields(item.id, { vendor_name: e.target.value })}
+                  />
+                </Col>
+
+                <Col xs={12}>
+                  <Form.Label className="small mb-1">Description</Form.Label>
+                  <Form.Control
+                    size="sm"
+                    value={item.fields.description}
+                    disabled={locked}
+                    isInvalid={item.status === 'ready' && !item.fields.description.trim()}
+                    onChange={(e) => updateFields(item.id, { description: e.target.value })}
+                  />
+                </Col>
+              </Row>
+
+              {item.expanded ? (
+                <Row className="g-2 mt-1">
+                  <Col xs={6} md={3}>
+                    <Form.Label className="small mb-1">Subtotal</Form.Label>
+                    <Form.Control
+                      size="sm"
+                      type="number"
+                      step="0.01"
+                      value={item.fields.subtotal}
+                      disabled={locked}
+                      onChange={(e) => updateFields(item.id, { subtotal: e.target.value })}
+                    />
+                  </Col>
+                  <Col xs={6} md={3}>
+                    <Form.Label className="small mb-1">Tax</Form.Label>
+                    <Form.Control
+                      size="sm"
+                      type="number"
+                      step="0.01"
+                      value={item.fields.tax_amount}
+                      disabled={locked}
+                      onChange={(e) => updateFields(item.id, { tax_amount: e.target.value })}
+                    />
+                  </Col>
+                  <Col xs={6} md={3}>
+                    <Form.Label className="small mb-1">Receipt #</Form.Label>
+                    <Form.Control
+                      size="sm"
+                      value={item.fields.receipt_number}
+                      disabled={locked}
+                      onChange={(e) => updateFields(item.id, { receipt_number: e.target.value })}
+                    />
+                  </Col>
+                  <Col xs={6} md={3}>
+                    <Form.Label className="small mb-1">Payment</Form.Label>
+                    <Form.Control
+                      size="sm"
+                      value={item.fields.payment_method}
+                      disabled={locked}
+                      onChange={(e) => updateFields(item.id, { payment_method: e.target.value })}
+                    />
+                  </Col>
+                  {item.ocrText ? (
+                    <Col xs={12}>
+                      <Form.Label className="small mb-1">Scanned text</Form.Label>
+                      <Form.Control as="textarea" rows={6} value={item.ocrText} readOnly className="small" />
+                    </Col>
+                  ) : null}
+                </Row>
+              ) : null}
+
+              <Button
+                size="sm"
+                variant="link"
+                className="px-0 mt-1"
+                onClick={() => updateItem(item.id, { expanded: !item.expanded })}
+              >
+                {item.expanded ? 'Hide details' : 'More details'}
+              </Button>
+            </Col>
+          </Row>
+        </Card.Body>
+      </Card>
+    );
   };
 
   return (
     <div>
       <div className="d-flex justify-content-center p-4">
-        <Card className="w-100" style={{ maxWidth: 980 }}>
+        <Card className="w-100" style={{ maxWidth: 1100 }}>
           <Card.Body>
             <div className="d-flex align-items-center gap-3 mb-3">
               <div className="menu-toggle" onClick={toggleSidebar}><HamburgerMenu collapsed={collapsed} /></div>
               <Card.Title className="mb-0">Receipt Scanner</Card.Title>
             </div>
             <Card.Text className="text-muted">
-              OCR runs locally in the browser. Review the parsed fields before saving.
+              Add as many receipts as you like — they are read in the background while you keep shooting.
+              Fields the scanner is unsure about are marked <Badge bg="warning" text="dark">check</Badge>, so
+              you only need to review those.
             </Card.Text>
 
-            {error ? <Alert variant="warning">{error}</Alert> : null}
-            {success ? <Alert variant="success">{success}</Alert> : null}
+            {error ? <Alert variant="warning" onClose={() => setError('')} dismissible>{error}</Alert> : null}
+            {success ? <Alert variant="success" onClose={() => setSuccess('')} dismissible>{success}</Alert> : null}
 
-            <Row className="g-4">
-              <Col md={5}>
-                <div className="mb-3 text-center">
-                  {preview ? (
-                    <Image src={preview} thumbnail className="w-100 mb-3" />
+            <input
+              ref={cameraRef}
+              type="file"
+              accept="image/*,.heic,.heif"
+              capture="environment"
+              className="d-none"
+              onChange={handleFiles}
+            />
+            <input
+              ref={libraryRef}
+              type="file"
+              accept="image/*,.heic,.heif"
+              multiple
+              className="d-none"
+              onChange={handleFiles}
+            />
+
+            <div className="d-flex flex-wrap gap-2 align-items-center mb-3">
+              <Button onClick={() => cameraRef.current?.click()}>Take Photo</Button>
+              <Button variant="outline-primary" onClick={() => libraryRef.current?.click()}>
+                Add Photos
+              </Button>
+
+              <div className="d-flex gap-1 align-items-center ms-md-2">
+                <Form.Select
+                  size="sm"
+                  style={{ width: 210 }}
+                  value={bulkCategory}
+                  onChange={(e) => setBulkCategory(e.target.value)}
+                >
+                  <option value="">Set category for all…</option>
+                  {CATEGORY_OPTIONS.map((category) => (
+                    <option key={category} value={category}>{category}</option>
+                  ))}
+                </Form.Select>
+                <Button size="sm" variant="outline-secondary" disabled={!bulkCategory} onClick={applyBulkCategory}>
+                  Apply
+                </Button>
+              </div>
+
+              <div className="ms-auto d-flex gap-2">
+                {counts.savedCount ? (
+                  <Button variant="outline-secondary" onClick={clearSaved}>
+                    Clear {counts.savedCount} saved
+                  </Button>
+                ) : null}
+                <Button
+                  variant="success"
+                  disabled={!counts.readyCount || busy}
+                  onClick={handleSaveAll}
+                >
+                  {savingAll ? (
+                    <>
+                      <Spinner as="span" animation="border" size="sm" /> Saving…
+                    </>
                   ) : (
-                    <div className="border border-secondary rounded p-5 text-muted">
-                      No image selected
-                    </div>
+                    `Save All (${counts.readyCount})`
                   )}
+                </Button>
+              </div>
+            </div>
 
-                  <Form.Control
-                    ref={fileRef}
-                    type="file"
-                    accept="image/*,.heic,.heif"
-                    capture="environment"
-                    onChange={handleFile}
-                  />
+            {queue.length ? (
+              <div className="text-muted small mb-3">
+                {counts.scanning ? `${counts.scanning} scanning · ` : ''}
+                {counts.readyCount} ready
+                {counts.incomplete ? ` · ${counts.incomplete} need info` : ''}
+                {counts.savedCount ? ` · ${counts.savedCount} saved` : ''}
+                {counts.batchTotal ? ` · batch total $${counts.batchTotal.toFixed(2)}` : ''}
+              </div>
+            ) : null}
 
-                  {processing && progress > 0 && progress < 100 ? (
-                    <ProgressBar now={progress} label={`${progress}%`} className="mt-3" />
-                  ) : null}
-                </div>
-
-                <Form.Group>
-                  <Form.Label>OCR Text</Form.Label>
-                  <Form.Control
-                    as="textarea"
-                    rows={10}
-                    value={ocrText}
-                    readOnly
-                    placeholder="Scanned text will appear here."
-                  />
-                </Form.Group>
-              </Col>
-
-              <Col md={7}>
-                <Form onSubmit={handleSubmit}>
-                  <Row className="g-3">
-                    <Col md={6}>
-                      <Form.Group>
-                        <Form.Label>Expense Date</Form.Label>
-                        <Form.Control
-                          type="date"
-                          name="expense_date"
-                          value={form.expense_date}
-                          onChange={handleChange}
-                          required
-                        />
-                      </Form.Group>
-                    </Col>
-
-                    <Col md={6}>
-                      <Form.Group>
-                        <Form.Label>Category</Form.Label>
-                        <Form.Select
-                          name="category"
-                          value={form.category}
-                          onChange={handleChange}
-                          required
-                        >
-                          <option value="">Select category</option>
-                          {categoryOptions.map((category) => (
-                            <option key={category} value={category}>{category}</option>
-                          ))}
-                        </Form.Select>
-                      </Form.Group>
-                    </Col>
-
-                    <Col md={6}>
-                      <Form.Group>
-                        <Form.Label>Total Amount</Form.Label>
-                        <Form.Control
-                          type="number"
-                          step="0.01"
-                          name="amount"
-                          value={form.amount}
-                          onChange={handleChange}
-                          required
-                        />
-                      </Form.Group>
-                    </Col>
-
-                    <Col md={6}>
-                      <Form.Group>
-                        <Form.Label>Vendor Name</Form.Label>
-                        <Form.Control
-                          name="vendor_name"
-                          value={form.vendor_name}
-                          onChange={handleChange}
-                          placeholder="Optional unless schema supports it"
-                        />
-                      </Form.Group>
-                    </Col>
-
-                    <Col xs={12}>
-                      <Form.Group>
-                        <Form.Label>Description</Form.Label>
-                        <Form.Control
-                          as="textarea"
-                          rows={4}
-                          name="description"
-                          value={form.description}
-                          onChange={handleChange}
-                          required
-                        />
-                      </Form.Group>
-                    </Col>
-                  </Row>
-
-                  <div className="d-flex gap-2 mt-4">
-                    <Button type="submit" disabled={!canSubmit} className="flex-grow-1">
-                      {saving ? (
-                        <>
-                          <Spinner as="span" animation="border" size="sm" /> Saving…
-                        </>
-                      ) : (
-                        'Save Expense'
-                      )}
-                    </Button>
-                    <Button type="button" variant="outline-secondary" onClick={resetAll}>
-                      Reset
-                    </Button>
-                  </div>
-                </Form>
-              </Col>
-            </Row>
+            {queue.length ? (
+              queue.map(renderItem)
+            ) : (
+              <div className="border border-secondary rounded p-5 text-center text-muted">
+                No receipts queued. Take a photo or add images to get started.
+              </div>
+            )}
 
             <hr className="my-4" />
 

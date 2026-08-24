@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import '../InvoicePage/InvoicePage.css';
 import './InvoiceNew.css';
 import { useNavigate } from 'react-router-dom';
 import { auth } from '../firebase';
 import DatePicker from 'react-datepicker';
+import 'react-datepicker/dist/react-datepicker.css';
 import { Helmet } from 'react-helmet';
 import { DateTime } from 'luxon';
 import HamburgerMenu from '../Components/HamburgerMenu';
@@ -12,6 +14,14 @@ const EMPTY_ITEM = ['', '0.00'];
 
 function roundMoney(value) {
   return Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
+}
+
+function formatCurrency(value) {
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    maximumFractionDigits: 2,
+  }).format(Number(value || 0));
 }
 
 const InvoiceNew = ({ collapsed, toggleSidebar }) => {
@@ -97,12 +107,16 @@ const InvoiceNew = ({ collapsed, toggleSidebar }) => {
     };
   }, [user]);
 
+  // Pulled out of the dependency array so the totals effect depends on the tip
+  // value itself rather than on the whole invoiceData array it also writes to.
+  const tipsAmount = invoiceData[10];
+
   useEffect(() => {
     const subtotal = roundMoney(
       invoiceItems.reduce((sum, item) => sum + (parseFloat(item[1]) || 0), 0)
     );
     const taxAmount = roundMoney(subtotal * salesTaxRate);
-    const tips = roundMoney(invoiceData[10]);
+    const tips = roundMoney(tipsAmount);
     const total = roundMoney(subtotal + taxAmount + tips);
 
     setInvoiceData((prev) => {
@@ -112,7 +126,7 @@ const InvoiceNew = ({ collapsed, toggleSidebar }) => {
       next[9] = total.toFixed(2);
       return next;
     });
-  }, [invoiceItems, salesTaxRate, invoiceData[10]]);
+  }, [invoiceItems, salesTaxRate, tipsAmount]);
 
   useEffect(() => {
     if (!user || !selectedLocation) {
@@ -253,6 +267,10 @@ const InvoiceNew = ({ collapsed, toggleSidebar }) => {
     setInvoiceItems((prev) => [...prev, [...EMPTY_ITEM]]);
   };
 
+  const removeItem = (index) => {
+    setInvoiceItems((prev) => (prev.length > 1 ? prev.filter((_item, i) => i !== index) : prev));
+  };
+
   const updateItem = (index, itemIndex, value) => {
     setInvoiceItems((prev) => {
       const next = [...prev];
@@ -262,158 +280,264 @@ const InvoiceNew = ({ collapsed, toggleSidebar }) => {
     });
   };
 
+  const subtotal = Number(invoiceData[7] || 0);
+  const salesTax = Number(invoiceData[8] || 0);
+  const tips = Number(invoiceData[10] || 0);
+  const totalDue = Number(invoiceData[9] || 0);
+  const invoiceStatus = String(invoiceData[11] || 'pending').toLowerCase();
+  const invoiceStatusLabel = invoiceStatus.charAt(0).toUpperCase() + invoiceStatus.slice(1);
+  const clientName =
+    selectedClientIndex >= 0
+      ? `${clientData[selectedClientIndex][1] || ''} ${clientData[selectedClientIndex][2] || ''}`.trim()
+      : '';
+
   if (loading) return <Spinner className="m-5" />;
 
   return (
-    <div className="invoice-scope">
+    <div className="invoice-shell">
       <Helmet><title>ERP Demo | New Invoice</title></Helmet>
-      <div className="top-bar">
-        <div className={`top-bar-button ${collapsed ? 'collapsed' : ''}`} onClick={toggleSidebar}><HamburgerMenu collapsed={collapsed} /></div>
+
+      <div className="invoice-toolbar">
+        <div className="menu-toggle" onClick={toggleSidebar}><HamburgerMenu collapsed={collapsed} /></div>
+        <div className="invoice-toolbar-copy">
+          <h1>New Invoice</h1>
+          <p>Fill in the details below — this is how the invoice will look once it is saved.</p>
+        </div>
+        <button className="invoice-download-button" onClick={saveInvoice} disabled={saving}>
+          {saving ? 'Saving…' : 'Save Invoice'}
+        </button>
       </div>
-      <input
-        className="form-control"
-        list="datalistOptions"
-        id="exampleDataList"
-        placeholder="Type to search..."
-        value={clientSearch}
-        onChange={(e) => handleClientSelection(e.target.value)}
-      />
 
-      <datalist id="datalistOptions">
-        {clientData.map((client, index) => {
-          const value = client ? `${client[1] || ''} ${client[2] || ''}`.trim() : '';
-          return <option key={index} value={value} />;
-        })}
-      </datalist>
-      <div className="invoiceBorder">
-        <div className="invoiceContainer">
-          <label className="title">Invoice #</label>
-          <input
-            type="text"
-            name="InvoiceNum"
-            value={invoiceData[2]}
-            onChange={(e) =>
-              setInvoiceData((prev) => {
-                const next = [...prev];
-                next[2] = e.target.value;
-                return next;
-              })
-            }
-          />
-          <img src="/favicon.ico" className="invoiceLogo" alt="Demo Company logo" />
-          <section className="section">
-            <h2 className="companyName">Demo Company</h2>
-            <p>123 Demo St.</p>
-            <p>Anytown, WA 00000</p>
-            <p>(555) 000-0000</p>
-          </section>
+      {error ? <div className="invoice-alert">{error}</div> : null}
 
-          <section className="section">
-            <h3 className="heading">Invoice Details</h3>
-            <p><strong>Date of Completion: </strong><DatePicker
-              selected={invoiceData[4] ? adjustForTimezone(new Date(invoiceData[4])) : null}
-              onChange={(date) =>
-                setInvoiceData((prev) => {
-                  const next = [...prev];
-                  next[4] = date.toUTCString();
-                  return next;
-                })
-              }
-              dateFormat="yyyy-MM-dd"
-            /></p>
-            <p><strong>Due Date: </strong><DatePicker
-              selected={invoiceData[5] ? adjustForTimezone(new Date(invoiceData[5])) : null}
-              onChange={(date) =>
-                setInvoiceData((prev) => {
-                  const next = [...prev];
-                  next[5] = date.toUTCString();
-                  return next;
-                })
-              }
-              dateFormat="yyyy-MM-dd"
+      <div className="invoice-card">
+        <section className="invoice-header">
+          <div className="invoice-brand">
+            <div className="invoice-logo-wrap">
+              <img src={`${process.env.PUBLIC_URL}/Demo_logo.png`} className="invoice-logo" alt="Demo logo" />
+            </div>
+            <div className="invoice-company">
+              <h2>Demo Company</h2>
+              <p>123 Demo St.</p>
+              <p>Anytown, WA 00000</p>
+              <p>(555) 000-0000</p>
+            </div>
+          </div>
+
+          <div className="invoice-meta">
+            <article className="invoice-meta-card">
+              <span>Invoice Number</span>
+              <div className="invoice-field-inline">
+                <span className="invoice-field-prefix">#</span>
+                <input
+                  type="text"
+                  name="InvoiceNum"
+                  className="invoice-input invoice-input-strong"
+                  value={invoiceData[2]}
+                  onChange={(e) =>
+                    setInvoiceData((prev) => {
+                      const next = [...prev];
+                      next[2] = e.target.value;
+                      return next;
+                    })
+                  }
+                />
+              </div>
+              <div className={`invoice-status-pill invoice-status-${invoiceStatus}`}>{invoiceStatusLabel}</div>
+            </article>
+
+            <article className="invoice-meta-card">
+              <span>Date of Completion</span>
+              <DatePicker
+                selected={invoiceData[4] ? adjustForTimezone(new Date(invoiceData[4])) : null}
+                onChange={(date) =>
+                  setInvoiceData((prev) => {
+                    const next = [...prev];
+                    next[4] = date.toUTCString();
+                    return next;
+                  })
+                }
+                dateFormat="yyyy-MM-dd"
+                className="invoice-input invoice-input-strong"
+              />
+              <div className="invoice-field-row">
+                <span className="invoice-field-label">Due</span>
+                <DatePicker
+                  selected={invoiceData[5] ? adjustForTimezone(new Date(invoiceData[5])) : null}
+                  onChange={(date) =>
+                    setInvoiceData((prev) => {
+                      const next = [...prev];
+                      next[5] = date.toUTCString();
+                      return next;
+                    })
+                  }
+                  dateFormat="yyyy-MM-dd"
+                  className="invoice-input"
+                />
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <section className="invoice-highlights">
+          <article className="invoice-highlight">
+            <span>Subtotal</span>
+            <strong>{formatCurrency(subtotal)}</strong>
+          </article>
+          <article className="invoice-highlight">
+            <span>Sales Tax</span>
+            <strong>{formatCurrency(salesTax)}</strong>
+          </article>
+          <article className="invoice-highlight">
+            <span>Tax Rate</span>
+            <strong>{taxPercentLabel}%</strong>
+          </article>
+          <article className="invoice-highlight">
+            <span>Status</span>
+            <strong className={`invoice-highlight-status invoice-status-${invoiceStatus}`}>{invoiceStatusLabel}</strong>
+          </article>
+          <article className="invoice-highlight">
+            <span>Total Due</span>
+            <strong>{formatCurrency(totalDue)}</strong>
+          </article>
+        </section>
+
+        <section className="invoice-grid">
+          <div className="invoice-section invoice-section-compact">
+            <h3>Bill To</h3>
+            <input
+              className="invoice-input invoice-client-search"
+              list="invoice-client-options"
+              placeholder="Search clients…"
+              value={clientSearch}
+              onChange={(e) => handleClientSelection(e.target.value)}
             />
-            </p>
-          </section>
-          <section className="section">
-            <h3 className="heading">Bill To</h3>
-            <p>
-              {selectedClientIndex >= 0 ? `${clientData[selectedClientIndex][1] || ''} ${clientData[selectedClientIndex][2] || ''}`.trim() : ''}
-            </p>
-            <p>{selectedLocation ? selectedLocation[1] || '' : ''}</p>
-            <p>{selectedLocation ? `${selectedLocation[2] || ''}, WA, ${selectedLocation[3] || ''}` : ''}</p>
-          </section>
+            <datalist id="invoice-client-options">
+              {clientData.map((client, index) => {
+                const value = client ? `${client[1] || ''} ${client[2] || ''}`.trim() : '';
+                return <option key={index} value={value} />;
+              })}
+            </datalist>
 
-          <section className="section">
-            <h3 className="heading">Items</h3>
-            <table className="invoiceTable">
+            {/* The search box doubles as the name line of Bill To, so the
+                client name is not printed twice. */}
+            <div className="invoice-billto">
+              {clientName ? (
+                <>
+                  <p>{selectedLocation ? selectedLocation[1] || '' : ''}</p>
+                  <p>
+                    {selectedLocation
+                      ? `${selectedLocation[2] || ''}, WA ${selectedLocation[3] || ''}`
+                      : ''}
+                  </p>
+                </>
+              ) : (
+                <p className="invoice-placeholder">Select a client to fill in the billing address.</p>
+              )}
+            </div>
+          </div>
+
+          <div className="invoice-side-stack">
+            <div className="invoice-section">
+              <h3>Totals</h3>
+              <div className="invoice-totals">
+                <div className="invoice-total-row">
+                  <span>Subtotal</span>
+                  <strong>{formatCurrency(subtotal)}</strong>
+                </div>
+                <div className="invoice-total-row">
+                  <span>Sales Tax ({taxPercentLabel}%)</span>
+                  <strong>{formatCurrency(salesTax)}</strong>
+                </div>
+                {tips > 0 ? (
+                  <div className="invoice-total-row">
+                    <span>Tips</span>
+                    <strong>{formatCurrency(tips)}</strong>
+                  </div>
+                ) : null}
+                <div className="invoice-total-row invoice-total-final">
+                  <span>Total Due</span>
+                  <strong className="invoice-total-due">{formatCurrency(totalDue)}</strong>
+                </div>
+              </div>
+            </div>
+
+            <div className="invoice-section">
+              <h3>Payment Methods</h3>
+              <ul className="invoice-payment-list">
+                <li>Zelle: demo@example.com (Demo Company LLC)</li>
+                <li>Debit or credit card available by text at (555) 000-0000. ( 3% surcharge applies )</li>
+                <li>Cash or check accepted.</li>
+              </ul>
+            </div>
+          </div>
+
+          <div className="invoice-section">
+            <h3>Line Items</h3>
+            <table className="invoice-items-table">
               <thead>
                 <tr>
-                  <th className="tableHeader">Description</th>
-                  <th className="tableHeader">Price</th>
+                  <th>Description</th>
+                  <th>Price</th>
+                  <th className="invoice-items-actions"><span className="visually-hidden">Remove</span></th>
                 </tr>
               </thead>
               <tbody>
                 {invoiceItems.map((item, index) => (
                   <tr key={index}>
-                    <td className="leftAlign"><input
-                      type="text"
-                      name="description"
-                      value={item[0]}
-                      onChange={(e) => updateItem(index, 0, e.target.value)}
-                    /></td>
-                    <td className="rightAlign">$<input
-                      type="text"
-                      name="price"
-                      value={item[1]}
-                      onChange={(e) => updateItem(index, 1, e.target.value)}
-                    /></td>
+                    <td>
+                      <input
+                        type="text"
+                        name="description"
+                        className="invoice-input"
+                        placeholder="Describe the work…"
+                        value={item[0]}
+                        onChange={(e) => updateItem(index, 0, e.target.value)}
+                      />
+                    </td>
+                    <td className="invoice-items-price">
+                      <div className="invoice-price-cell">
+                        <span className="invoice-field-prefix">$</span>
+                        <input
+                          type="text"
+                          name="price"
+                          inputMode="decimal"
+                          className="invoice-input"
+                          value={item[1]}
+                          onChange={(e) => updateItem(index, 1, e.target.value)}
+                        />
+                      </div>
+                    </td>
+                    <td className="invoice-items-actions">
+                      <button
+                        type="button"
+                        className="invoice-row-remove"
+                        title="Remove this line"
+                        disabled={invoiceItems.length === 1}
+                        onClick={() => removeItem(index)}
+                      >
+                        ×
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-            <button className="button" onClick={addItem} style={{ marginTop: '20px' }}>
-              Add Item
+            <button type="button" className="invoice-add-item" onClick={addItem}>
+              + Add Item
             </button>
-          </section>
+          </div>
 
-          <section className="section">
-            <div className="totals">
-              <p>
-                <strong>Subtotal:</strong> ${invoiceData[7]}
-              </p>
-              <p>
-                <strong>
-                  Sales Tax ({taxPercentLabel}%):
-                </strong>{' '}
-                ${invoiceData[8]}
-              </p>
-              <p className="total">
-                ${invoiceData[9]}
+          <div className="invoice-side-stack">
+            <div className="invoice-section">
+              <h3>Invoice Notes</h3>
+              <p className="invoice-note">
+                A late fee of 20% of the subtotal may apply if payment is not received by the due date.
               </p>
             </div>
-          </section>
-
-          <section className="section">
-            <h3 className="heading">Payment Methods</h3>
-            <ul>
-              <li>Zelle (demo@example.com, Demo Company LLC)</li>
-              <li>Debit/Credit Card accepted, text (555) 000-0000 to get started, (3% surcharge will apply)</li>
-              <li>Cash or Check</li>
-            </ul>
-          </section>
-
-          <section className="section">
-            <p className="note">
-              Note: A late fee of 20% of the subtotal may apply if payment is not
-              received by the due date.
-            </p>
-          </section>
-        </div>
+          </div>
+        </section>
       </div>
-      {error ? <p className="note" style={{ color: '#b00020' }}>{error}</p> : null}
-      <button className="button" onClick={saveInvoice} style={{ marginTop: '20px' }} disabled={saving}>
-        {saving ? 'Saving...' : 'Save'}
-      </button>
     </div>
   );
 };

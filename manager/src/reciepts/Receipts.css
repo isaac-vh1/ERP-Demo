@@ -1,0 +1,120 @@
+/* Receipts list: a year's worth of expenses should be scannable at a glance,
+   so the summary carries the totals and the table stays on one line per row. */
+
+.receipts-year-hint {
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: #fff8e6;
+  border: 1px solid #f2e0b0;
+  color: #7a5a10;
+  font-size: 0.9rem;
+}
+
+.receipts-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.receipts-total {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 200px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #2c6a43, #3e8658);
+  color: #fff;
+}
+
+.receipts-total span {
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.85;
+}
+
+.receipts-total strong {
+  font-size: 1.5rem;
+  line-height: 1.2;
+}
+
+.receipts-category-tiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  flex: 1 1 auto;
+}
+
+/* Tiles double as the category filter, so they are buttons. */
+.receipts-category-tile {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  min-width: 140px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: #f7faf6;
+  border: 1px solid #dde7da;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.receipts-category-tile:hover {
+  background: #eef5eb;
+  border-color: #b9cdbc;
+}
+
+.receipts-category-tile.is-active {
+  background: #e6f2e8;
+  border-color: #3e8658;
+  box-shadow: 0 0 0 2px rgba(62, 134, 88, 0.18);
+}
+
+.receipts-category-tile:focus-visible {
+  outline: 2px solid #3e8658;
+  outline-offset: 2px;
+}
+
+.receipts-category-tile span {
+  color: #58725c;
+  font-size: 0.78rem;
+  margin-bottom: 2px;
+}
+
+.receipts-category-tile strong {
+  font-size: 1.05rem;
+  color: #18261a;
+}
+
+.receipts-table .receipts-date {
+  white-space: nowrap;
+}
+
+/* Long OCR-generated descriptions must not push the amount off screen; the
+   full text stays available as a tooltip. */
+.receipts-table .receipts-description {
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.receipts-table .receipts-amount {
+  white-space: nowrap;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 767px) {
+  .receipts-total {
+    width: 100%;
+  }
+
+  .receipts-table .receipts-description {
+    max-width: 180px;
+  }
+}

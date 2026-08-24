@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import './Clients.css';
 
 import HamburgerMenu from '../Components/HamburgerMenu';
+import useScrollRestoration from '../Components/useScrollRestoration';
 import { useAuth } from '../AuthContext';
 
 const currencyFormatter = new Intl.NumberFormat('en-US', {
@@ -22,6 +23,8 @@ export default function Clients({ toggleSidebar, collapsed }) {
   const navigate = useNavigate();
   const [clients, setClients] = useState([]);
   const [loading, setLoading] = useState(true);
+  // Puts the list back where it was when returning from a client.
+  const scrollAnchor = useScrollRestoration(!loading);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [isCreating, setIsCreating] = useState(false);
@@ -217,7 +220,7 @@ export default function Clients({ toggleSidebar, collapsed }) {
   };
 
   return (
-    <div className="clients-page">
+    <div className="clients-page" ref={scrollAnchor}>
       <section className="clients-hero">
         <div>
           <div className="menu-toggle" onClick={toggleSidebar}><HamburgerMenu collapsed={collapsed} /></div>

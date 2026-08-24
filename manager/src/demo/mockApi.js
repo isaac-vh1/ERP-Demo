@@ -478,13 +478,22 @@ async function route(url, options) {
   const updateMatch = matchPath('/api/manager/update/:table', path);
   if (updateMatch && method === 'POST') {
     const { table } = updateMatch;
-    const body = JSON.parse(options.body || '{}');
-    const selectedItem = body.selectedItem ?? body;
+    // The receipt scanner posts multipart form data so it can attach the photo;
+    // everything else posts JSON.
+    let selectedItem;
+    if (typeof FormData !== 'undefined' && options?.body instanceof FormData) {
+      const raw = options.body.get('selectedItem');
+      selectedItem = raw ? JSON.parse(raw) : {};
+    } else {
+      const body = JSON.parse(options?.body || '{}');
+      selectedItem = body.selectedItem ?? body;
+    }
     const rows = db[table];
     if (!rows) return jsonResponse({ error: `Table '${table}' not found` }, 404);
 
     const keys = Object.keys(selectedItem);
     const namedKeys = keys.some((k) => isNaN(Number(k)));
+    let savedId = null;
 
     if (namedKeys) {
       // Object-keyed row (ReceiptDetails, WorkerPayPage, etc.)
@@ -494,9 +503,11 @@ async function route(url, options) {
         db[table][idx] = typeof rows[idx] === 'object' && !Array.isArray(rows[idx])
           ? { ...rows[idx], ...selectedItem }
           : rows[idx];
+        savedId = id;
       } else {
         const newId = db.nextIds[table] ? db.nextIds[table]++ : (Math.max(0, ...rows.map(r => r.id || r[0])) + 1);
         db[table].push({ id: newId, ...selectedItem });
+        savedId = newId;
       }
     } else {
       // Numeric-keyed row (Table.js, Invoices.js)
@@ -506,15 +517,17 @@ async function route(url, options) {
         if (Array.isArray(rows[idx])) {
           db[table][idx] = Object.values(selectedItem);
         }
+        savedId = id;
       } else {
         // New row
         const newId = db.nextIds[table] ? db.nextIds[table]++ : (Math.max(0, ...rows.map(r => r[0])) + 1);
         const row = Object.values(selectedItem);
         row[0] = newId;
         db[table].push(row);
+        savedId = newId;
       }
     }
-    return jsonResponse('true');
+    return jsonResponse({ return: String(savedId ?? '') });
   }
 
   return null; // not matched
