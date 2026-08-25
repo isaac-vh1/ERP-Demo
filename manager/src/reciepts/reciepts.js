@@ -364,6 +364,34 @@ function ReceiptScanner({ toggleSidebar, collapsed }) {
     [scanItem, updateItem]
   );
 
+  // Not every expense comes with a receipt to photograph -- cash tips, online
+  // charges, a receipt that went missing. This queues a blank row that behaves
+  // like a scanned one from here on.
+  const addManualReceipt = useCallback(() => {
+    const id = nextIdRef.current;
+    nextIdRef.current += 1;
+
+    setError('');
+    setSuccess('');
+    setQueue((current) => [
+      ...current,
+      {
+        id,
+        file: null,
+        previewUrl: '',
+        name: 'Entered by hand',
+        manual: true,
+        status: 'ready',
+        error: '',
+        fields: { ...emptyFields },
+        confidence: {},
+        ocrText: '',
+        savedId: null,
+        expanded: false,
+      },
+    ]);
+  }, []);
+
   const removeItem = useCallback((id) => {
     setQueue((current) => {
       const target = current.find((item) => item.id === id);
@@ -400,15 +428,30 @@ function ReceiptScanner({ toggleSidebar, collapsed }) {
           ocr_text: target.ocrText || '',
         };
 
-        const body = new FormData();
-        body.append('selectedItem', JSON.stringify(selectedItem));
-        body.append('receiptImage', target.file, target.file.name || 'receipt');
+        // A receipt typed in by hand has no image to attach, so it goes up as
+        // plain JSON; the server stores the row either way.
+        let requestOptions;
+        if (target.file) {
+          const body = new FormData();
+          body.append('selectedItem', JSON.stringify(selectedItem));
+          body.append('receiptImage', target.file, target.file.name || 'receipt');
+          requestOptions = {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+            body,
+          };
+        } else {
+          requestOptions = {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ selectedItem }),
+          };
+        }
 
-        const response = await fetch('/api/manager/update/receipts', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}` },
-          body,
-        });
+        const response = await fetch('/api/manager/update/receipts', requestOptions);
 
         const payload = await response.json().catch(() => ({}));
         if (!response.ok) {
@@ -550,8 +593,8 @@ function ReceiptScanner({ toggleSidebar, collapsed }) {
               {item.previewUrl ? (
                 <Image src={item.previewUrl} thumbnail className="w-100" alt={item.name} />
               ) : (
-                <div className="border rounded d-flex align-items-center justify-content-center text-muted small" style={{ aspectRatio: '3 / 4' }}>
-                  …
+                <div className="border rounded d-flex align-items-center justify-content-center text-center text-muted small p-2" style={{ aspectRatio: '3 / 4' }}>
+                  {item.manual ? 'No photo' : '…'}
                 </div>
               )}
             </Col>
@@ -570,9 +613,11 @@ function ReceiptScanner({ toggleSidebar, collapsed }) {
                   ) : null}
                   {item.status === 'ready' ? (
                     <>
-                      <Button size="sm" variant="outline-secondary" onClick={() => retryItem(item.id)}>
-                        Rescan
-                      </Button>
+                      {item.file ? (
+                        <Button size="sm" variant="outline-secondary" onClick={() => retryItem(item.id)}>
+                          Rescan
+                        </Button>
+                      ) : null}
                       <Button
                         size="sm"
                         variant="primary"
@@ -794,6 +839,9 @@ function ReceiptScanner({ toggleSidebar, collapsed }) {
               <Button onClick={() => cameraRef.current?.click()}>Take Photo</Button>
               <Button variant="outline-primary" onClick={() => libraryRef.current?.click()}>
                 Add Photos
+              </Button>
+              <Button variant="outline-secondary" onClick={addManualReceipt}>
+                No Photo
               </Button>
 
               <div className="d-flex gap-1 align-items-center ms-md-2">
