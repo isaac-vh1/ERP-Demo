@@ -271,8 +271,13 @@ export default function Clients({ toggleSidebar, collapsed }) {
               <input name="lastName" value={newClient.lastName} onChange={handleNewClientChange} />
             </label>
             <label>
-              <span>Email</span>
-              <input name="email" value={newClient.email} onChange={handleNewClientChange} />
+              <span>Email (optional)</span>
+              <input
+                name="email"
+                value={newClient.email}
+                onChange={handleNewClientChange}
+                placeholder="Leave blank if they have none"
+              />
             </label>
             <label>
               <span>Phone Number</span>

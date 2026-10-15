@@ -51,11 +51,15 @@ const InvoiceNew = ({ collapsed, toggleSidebar }) => {
   const [salesTaxRate, setSalesTaxRate] = useState(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [sendInvoiceEmail, setSendInvoiceEmail] = useState(true);
   const [error, setError] = useState('');
   const user = auth.currentUser;
   const navigate = useNavigate();
 
   const selectedLocation = selectedLocationIndex >= 0 ? locationData[selectedLocationIndex] : null;
+  const selectedClient = selectedClientIndex >= 0 ? clientData[selectedClientIndex] : null;
+  const clientEmail = selectedClient ? String(selectedClient[3] || '').trim() : '';
+  const canEmailClient = Boolean(clientEmail);
 
   useEffect(() => {
     if (!user) return;
@@ -244,7 +248,11 @@ const InvoiceNew = ({ collapsed, toggleSidebar }) => {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify([invoiceData, invoiceItems.filter((item) => item[0] || parseFloat(item[1]) > 0)]),
+        body: JSON.stringify([
+          invoiceData,
+          invoiceItems.filter((item) => item[0] || parseFloat(item[1]) > 0),
+          { sendEmail: sendInvoiceEmail && canEmailClient },
+        ]),
       });
       const result = await response.json();
       if (!response.ok) {
@@ -303,9 +311,26 @@ const InvoiceNew = ({ collapsed, toggleSidebar }) => {
           <h1>New Invoice</h1>
           <p>Fill in the details below — this is how the invoice will look once it is saved.</p>
         </div>
-        <button className="invoice-download-button" onClick={saveInvoice} disabled={saving}>
-          {saving ? 'Saving…' : 'Save Invoice'}
-        </button>
+        <div className="invoice-toolbar-actions">
+          <label className="invoice-send-toggle" title={canEmailClient ? undefined : 'This client has no email address on file.'}>
+            <input
+              type="checkbox"
+              checked={sendInvoiceEmail && canEmailClient}
+              disabled={!canEmailClient}
+              onChange={(e) => setSendInvoiceEmail(e.target.checked)}
+            />
+            <span>
+              {canEmailClient
+                ? `Email invoice to ${clientEmail}`
+                : selectedClient
+                  ? 'No email on file for this client'
+                  : 'Email invoice to client'}
+            </span>
+          </label>
+          <button className="invoice-download-button" onClick={saveInvoice} disabled={saving}>
+            {saving ? 'Saving…' : 'Save Invoice'}
+          </button>
+        </div>
       </div>
 
       {error ? <div className="invoice-alert">{error}</div> : null}

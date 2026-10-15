@@ -177,3 +177,56 @@
     width: 80px;
   }
 }
+
+/* The "email this to the client" choice sits with the Save button, so it is
+   decided at the moment the invoice is sent rather than buried in the form. */
+.invoice-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.invoice-send-toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  color: #4a5f4d;
+  font-size: 0.85rem;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 320px;
+}
+
+.invoice-send-toggle input {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  accent-color: #2c6a43;
+  cursor: pointer;
+}
+
+.invoice-send-toggle span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.invoice-send-toggle input:disabled,
+.invoice-send-toggle input:disabled + span {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+@media (max-width: 767px) {
+  .invoice-toolbar-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .invoice-send-toggle {
+    max-width: none;
+    white-space: normal;
+  }
+}

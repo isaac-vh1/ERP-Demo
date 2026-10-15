@@ -218,8 +218,14 @@ export default function ClientDetails({ toggleSidebar, collapsed }) {
                   <input name="lastName" value={form.lastName} onChange={handleChange} disabled={!isEditing} />
                 </label>
                 <label>
-                  <span>Email</span>
-                  <input name="email" value={form.email} onChange={handleChange} disabled={!isEditing} />
+                  <span>Email (optional)</span>
+                  <input
+                    name="email"
+                    value={form.email}
+                    onChange={handleChange}
+                    disabled={!isEditing}
+                    placeholder="Leave blank if they have none"
+                  />
                 </label>
                 <label>
                   <span>Phone Number</span>
