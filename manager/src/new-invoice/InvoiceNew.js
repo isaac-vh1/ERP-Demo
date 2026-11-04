@@ -25,7 +25,8 @@ function formatCurrency(value) {
 }
 
 const InvoiceNew = ({ collapsed, toggleSidebar }) => {
-  const today = DateTime.local();
+  // Local midnight, so an evening invoice is not dated tomorrow in UTC.
+  const today = DateTime.local().startOf('day');
   const dueDate = today.plus({ days: 30 });
   const [invoiceData, setInvoiceData] = useState([
     '',

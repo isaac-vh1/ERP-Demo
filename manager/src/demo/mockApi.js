@@ -292,12 +292,22 @@ async function route(url, options) {
   if (path === '/api/manager/update/new-invoice' && method === 'POST') {
     const [invoiceData, items] = JSON.parse(options.body || '[[],[]]');
     const id = db.nextIds.invoices++;
+    // Like the real endpoint, a blank or already-used number is replaced
+    // rather than saved as a duplicate.
+    let invoiceNumber = String(invoiceData[2] || '').trim();
+    if (!invoiceNumber || db.invoices.some((inv) => inv[2] === invoiceNumber)) {
+      invoiceNumber = `INV-${String(id).padStart(3, '0')}`;
+    }
+    const dorLocationCode = String(invoiceData[12] || '').trim();
+    const now = new Date().toUTCString();
+    // Row order follows INVOICE_COLUMNS.
     db.invoices.push([
       id,
-      invoiceData[1], invoiceData[2], invoiceData[3],
+      invoiceData[1], invoiceNumber, invoiceData[3],
       invoiceData[4], invoiceData[5], null,
       invoiceData[7], invoiceData[8], invoiceData[9], invoiceData[10],
-      invoiceData[11], new Date().toUTCString(), new Date().toUTCString(),
+      invoiceData[11], now, now,
+      '', dorLocationCode && dorLocationCode !== '0' ? dorLocationCode : null,
     ]);
     items.forEach((item) => {
       db.invoice_items.push([db.nextIds.invoice_items++, id, item[0], item[1]]);
